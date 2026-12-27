@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plume — démo</title>
+<meta name="description" content="Démonstration statique de Plume, plateforme de publication d'œuvres littéraires et dessinées.">
+<link rel="preconnect" href="https://api.fontshare.com">
+<link href="https://api.fontshare.com/v2/css?f[]=boska@400,500,600,700&f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23a8431f'/%3E%3Cpath d='M11 24V9h6a5 5 0 0 1 0 10h-6' fill='none' stroke='%23fdfaf4' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#contenu">Aller au contenu</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#/" aria-label="Plume, accueil">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M10 25V7h7a6 6 0 0 1 0 12h-7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+      </svg>
+      <span>Plume</span>
+    </a>
+    <nav class="nav" id="nav" aria-label="Navigation principale"></nav>
+  </div>
+</header>
+
+<div class="demo-banner" role="status">
+  <strong>Démo statique.</strong> Les données restent dans ce navigateur. Aucune connexion serveur, aucun paiement réel.
+</div>
+
+<main id="contenu" tabindex="-1"></main>
+
+<footer class="foot">
+  <div class="foot-inner">
+    <p>Plume — démonstration de l'interface. Version connectée : FastAPI, MongoDB, traduction Claude, paiements mobile money.</p>
+    <nav class="foot-links" aria-label="Informations légales">
+      <a href="collection-afrique.html">Héritages d’Afrique</a>
+      <a href="#/confidentialite" data-testid="link-privacy">Politique de confidentialité</a>
+      <a href="#/cgu" data-testid="link-terms">Conditions d'utilisation</a>
+      <button class="link-btn" id="reset-demo" data-testid="reset-demo">Réinitialiser la démo</button>
+    </nav>
+  </div>
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="oeuvres.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
