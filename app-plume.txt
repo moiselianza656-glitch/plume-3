@@ -1,0 +1,3467 @@
+/* ==========================================================================
+   Plume — démonstration statique
+   Toute la logique vit dans le navigateur. Les données sont conservées dans
+   le stockage local. Aucun appel réseau, aucun paiement réel.
+   ========================================================================== */
+
+(function () {
+  'use strict';
+
+  /* ---------------------------------------------------------------- stockage */
+
+  /* Copie en mémoire, sauvegardée dans le navigateur (localStorage). */
+  var memory = {};
+  try {
+    Object.keys(localStorage).forEach(function (key) {
+      if (key.indexOf('plume.') !== 0) return;
+      try { memory[key] = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+    });
+  } catch (e) {}
+
+  var storage = {
+    get: function (key, fallback) {
+      return key in memory ? memory[key] : fallback;
+    },
+    set: function (key, value) {
+      memory[key] = value;
+      try {
+        localStorage.setItem(key, JSON.stringify(value));
+      } catch (e) {
+        setTimeout(function () {
+          toast('Sauvegarde impossible : ce changement disparaîtra au rechargement.');
+        }, 0);
+      }
+    },
+    clear: function () {
+      Object.keys(memory).forEach(function (key) {
+        try { localStorage.removeItem(key); } catch (e) {}
+      });
+      memory = {};
+    }
+  };
+
+
+  var KEY = {
+    users: 'plume.users',
+    session: 'plume.session',
+    works: 'plume.works',
+    comments: 'plume.comments',
+    likes: 'plume.likes',
+    views: 'plume.views',
+    usage: 'plume.usage',
+    seeded: 'plume.seeded',
+    library: 'plume.library',
+    follows: 'plume.follows',
+    prefs: 'plume.prefs'
+  };
+
+  /* ---------------------------------------------------------------- modèles */
+
+  var KINDS = {
+    roman: 'Roman',
+    poesie: 'Poésie',
+    bd: 'BD',
+    dessin: 'Dessin'
+  };
+
+  var LANGUAGES = [
+    ['en', 'English'],
+    ['es', 'Español'],
+    ['pt', 'Português'],
+    ['ar', 'العربية'],
+    ['sw', 'Kiswahili'],
+    ['ln', 'Lingála'],
+    ['de', 'Deutsch'],
+    ['it', 'Italiano'],
+    ['zh', '中文'],
+    ['hi', 'हिन्दी'],
+    ['ru', 'Русский'],
+    ['tr', 'Türkçe']
+  ];
+
+  var FREE_TRANSLATIONS_PER_DAY = 5;
+  var DAY = 24 * 60 * 60 * 1000;
+
+  function uid() {
+    return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  function nowIso() {
+    return new Date().toISOString();
+  }
+
+  function esc(value) {
+    return String(value === undefined || value === null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function plural(n, one, many) {
+    return n + ' ' + (n > 1 ? many : one);
+  }
+
+  function dateFr(iso) {
+    try {
+      return new Date(iso).toLocaleDateString('fr-FR', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric'
+      });
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /* ---------------------------------------------------------------- données */
+
+  function users() {
+    return storage.get(KEY.users, []);
+  }
+  function saveUsers(list) {
+    storage.set(KEY.users, list);
+  }
+  function works() {
+    return storage.get(KEY.works, []).map(normalizeWork);
+  }
+  function saveWorks(list) {
+    storage.set(
+      KEY.works,
+      list.map(function (w) {
+        return normalizeWork(w);
+      })
+    );
+  }
+  function comments() {
+    return storage.get(KEY.comments, []);
+  }
+  function saveComments(list) {
+    storage.set(KEY.comments, list);
+  }
+  function likes() {
+    return storage.get(KEY.likes, []);
+  }
+  function saveLikes(list) {
+    storage.set(KEY.likes, list);
+  }
+  function views() {
+    return storage.get(KEY.views, []);
+  }
+  function saveViews(list) {
+    storage.set(KEY.views, list);
+  }
+  function usage() {
+    return storage.get(KEY.usage, []);
+  }
+  function saveUsage(list) {
+    storage.set(KEY.usage, list);
+  }
+
+  function library() {
+    return storage.get(KEY.library, []);
+  }
+  function saveLibrary(list) {
+    storage.set(KEY.library, list);
+  }
+  function follows() {
+    return storage.get(KEY.follows, []);
+  }
+  function saveFollows(list) {
+    storage.set(KEY.follows, list);
+  }
+  function prefs() {
+    return storage.get(KEY.prefs, { dataSaver: false });
+  }
+  function savePrefs(next) {
+    storage.set(KEY.prefs, next);
+  }
+
+  /* ------------------------------------------------------- texte et parties */
+
+  /**
+   * Les œuvres publiées avant l'arrivée des parties n'ont qu'un champ `content`.
+   * On les convertit à la lecture pour ne jamais casser les données existantes.
+   */
+  function normalizeWork(work) {
+    if (!work || typeof work !== 'object') return work;
+    if (!Array.isArray(work.parts)) {
+      var text = typeof work.content === 'string' ? work.content : '';
+      work.parts = [{ id: 'p-' + (work.id || uid()), title: '', text: text }];
+    }
+    work.parts = work.parts.map(function (part, index) {
+      return {
+        id: part.id || 'p-' + index + '-' + (work.id || uid()),
+        title: typeof part.title === 'string' ? part.title : '',
+        text: typeof part.text === 'string' ? part.text : ''
+      };
+    });
+    if (!work.parts.length) work.parts = [{ id: 'p-0', title: '', text: '' }];
+    if (typeof work.content === 'string') delete work.content;
+    if (!Array.isArray(work.board)) work.board = [];
+    work.board = work.board.map(function (pl, index) {
+      return {
+        id: pl.id || 'b-' + index + '-' + (work.id || uid()),
+        caption: typeof pl.caption === 'string' ? pl.caption : '',
+        image: typeof pl.image === 'string' ? pl.image : null
+      };
+    });
+    if (!Array.isArray(work.images)) work.images = [];
+    if (typeof work.cover !== 'string') work.cover = null;
+    if (typeof work.publishAt !== 'string') work.publishAt = null;
+    return work;
+  }
+
+  /** Découpe un texte en paragraphes stables, sur les lignes vides. */
+  function paragraphs(text) {
+    return String(text || '')
+      .split(/\n{2,}/)
+      .map(function (p) {
+        return p.trim();
+      })
+      .filter(function (p) {
+        return p.length > 0;
+      });
+  }
+
+  function workText(work) {
+    var fromParts = (work.parts || [])
+      .map(function (p) {
+        return p.text;
+      })
+      .join('\n\n');
+    var fromBoard = (work.board || [])
+      .map(function (pl) {
+        return pl.caption || '';
+      })
+      .join('\n\n');
+    return [fromParts, fromBoard]
+      .filter(function (t) {
+        return t && t.trim().length;
+      })
+      .join('\n\n');
+  }
+
+  /** Découpe un texte en phrases, pour la relecture et le rythme. */
+  function sentences(text) {
+    var clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    var found = clean.match(/[^.!?…]+[.!?…]*/g) || [clean];
+    return found
+      .map(function (s) {
+        return s.trim();
+      })
+      .filter(function (s) {
+        return s.length > 0;
+      });
+  }
+
+  function wordCount(text) {
+    var clean = String(text || '').trim();
+    if (!clean) return 0;
+    return clean.split(/\s+/).length;
+  }
+
+  function readingMinutes(text) {
+    var minutes = wordCount(text) / 200;
+    return Math.max(1, Math.round(minutes));
+  }
+
+  function commentsOn(workId, partIndex, paraIndex) {
+    return comments().filter(function (c) {
+      if (c.workId !== workId) return false;
+      var samePart = (c.partIndex === undefined ? null : c.partIndex) === partIndex;
+      var samePara = (c.paraIndex === undefined ? null : c.paraIndex) === paraIndex;
+      return samePart && samePara;
+    });
+  }
+
+  function countComments(workId) {
+    return comments().filter(function (c) {
+      return c.workId === workId;
+    }).length;
+  }
+
+  function currentUser() {
+    var id = storage.get(KEY.session, null);
+    if (!id) return null;
+    return users().filter(function (u) {
+      return u.id === id;
+    })[0] || null;
+  }
+
+  function isPremium(user) {
+    if (!user || !user.premiumUntil) return false;
+    return new Date(user.premiumUntil).getTime() > Date.now();
+  }
+
+  function isAuthor(user) {
+    return !!user && user.role === 'auteur';
+  }
+
+  function setRole(user, role) {
+    if (!user) return;
+    var list = users();
+    list.forEach(function (u) {
+      if (u.id === user.id) u.role = role;
+    });
+    saveUsers(list);
+  }
+
+  function findWork(id) {
+    return works().filter(function (w) {
+      return w.id === id;
+    })[0] || null;
+  }
+
+  /* ---------------------------------------------------------------- images */
+
+  function svgUri(svg) {
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.replace(/\s{2,}/g, ' '));
+  }
+
+  function artRiver() {
+    return svgUri(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 300'>" +
+        "<rect width='400' height='300' fill='#2b241d'/>" +
+        "<circle cx='302' cy='78' r='34' fill='#f2e5c9' opacity='0.92'/>" +
+        "<circle cx='302' cy='78' r='52' fill='#f2e5c9' opacity='0.08'/>" +
+        "<path d='M0 196 Q90 172 180 202 T400 188 L400 300 L0 300 Z' fill='#3c3327'/>" +
+        "<path d='M0 234 Q120 208 226 240 T400 228 L400 300 L0 300 Z' fill='#524534'/>" +
+        "<g stroke='#c8a878' stroke-width='1.4' opacity='0.45' stroke-linecap='round'>" +
+        "<path d='M52 226 h44'/><path d='M148 248 h58'/><path d='M268 232 h46'/><path d='M96 264 h32'/>" +
+        '</g></svg>'
+    );
+  }
+
+  function artBaobab() {
+    return svgUri(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 300'>" +
+        "<rect width='400' height='300' fill='#eadcc0'/>" +
+        "<circle cx='104' cy='92' r='42' fill='#c96a3a' opacity='0.5'/>" +
+        "<path d='M0 246 Q140 226 260 244 T400 238 L400 300 L0 300 Z' fill='#c2a87f'/>" +
+        "<path d='M238 300 L238 150' stroke='#4b3a29' stroke-width='20' stroke-linecap='round'/>" +
+        "<path d='M238 168 L196 128 M238 158 L286 118 M238 186 L204 176 M238 176 L282 168'" +
+        " stroke='#4b3a29' stroke-width='9' stroke-linecap='round' fill='none'/>" +
+        "<circle cx='192' cy='122' r='13' fill='#5c7a3a'/><circle cx='290' cy='112' r='15' fill='#5c7a3a'/>" +
+        "<circle cx='238' cy='132' r='11' fill='#6d8c46'/>" +
+        '</svg>'
+    );
+  }
+
+  function artDrums() {
+    return svgUri(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 300'>" +
+        "<rect width='400' height='300' fill='#22405c'/>" +
+        "<g fill='none' stroke='#d99a52' stroke-width='3' opacity='0.85'>" +
+        "<circle cx='200' cy='150' r='34'/><circle cx='200' cy='150' r='62' opacity='0.6'/>" +
+        "<circle cx='200' cy='150' r='90' opacity='0.35'/><circle cx='200' cy='150' r='118' opacity='0.16'/>" +
+        '</g>' +
+        "<g fill='#c96a3a'>" +
+        "<circle cx='200' cy='150' r='18'/>" +
+        "<circle cx='200' cy='26' r='7'/><circle cx='200' cy='274' r='7'/>" +
+        "<circle cx='76' cy='150' r='7'/><circle cx='324' cy='150' r='7'/>" +
+        '</g>' +
+        "<g stroke='#d99a52' stroke-width='4' stroke-linecap='round' opacity='0.8'>" +
+        "<path d='M42 40 h30 M42 56 h18'/><path d='M328 244 h30 M340 260 h18'/>" +
+        '</g></svg>'
+    );
+  }
+
+  function artVillage() {
+    return svgUri(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 300'>" +
+        "<rect width='400' height='300' fill='#f0e2c4'/>" +
+        "<circle cx='312' cy='76' r='30' fill='#d98b3f' opacity='0.85'/>" +
+        "<path d='M0 206 Q120 186 240 208 T400 200 L400 300 L0 300 Z' fill='#c9b089'/>" +
+        "<g fill='#5c4632'>" +
+        "<path d='M60 206 v-46 h44 v46 z'/><path d='M52 160 l30 -22 30 22 z'/>" +
+        "<path d='M150 208 v-38 h36 v38 z'/><path d='M143 170 l25 -18 25 18 z'/>" +
+        "<path d='M248 206 v-52 h48 v52 z'/><path d='M240 154 l32 -24 32 24 z'/>" +
+        '</g>' +
+        "<g fill='#8a5a34'><rect x='74' y='182' width='10' height='24'/><rect x='162' y='188' width='9' height='20'/>" +
+        "<rect x='264' y='176' width='10' height='30'/></g>" +
+        "<g stroke='#6b4a2b' stroke-width='3' stroke-linecap='round' opacity='0.7'>" +
+        "<path d='M20 236 h58'/><path d='M300 246 h64'/><path d='M120 258 h44'/></g>" +
+        '</svg>'
+    );
+  }
+
+  function artFeather() {
+    return svgUri(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 300'>" +
+        "<rect width='400' height='300' fill='#f0e6d4'/>" +
+        "<path d='M120 258 Q186 176 268 62' stroke='#a8431f' stroke-width='4' fill='none' stroke-linecap='round'/>" +
+        "<g fill='#a8431f' opacity='0.28'>" +
+        "<ellipse cx='166' cy='188' rx='34' ry='11' transform='rotate(-38 166 188)'/>" +
+        "<ellipse cx='194' cy='152' rx='30' ry='10' transform='rotate(-40 194 152)'/>" +
+        "<ellipse cx='220' cy='118' rx='26' ry='9' transform='rotate(-42 220 118)'/>" +
+        "<ellipse cx='244' cy='88' rx='21' ry='8' transform='rotate(-44 244 88)'/>" +
+        '</g>' +
+        "<g fill='#8c3517' opacity='0.2'>" +
+        "<ellipse cx='150' cy='222' rx='28' ry='9' transform='rotate(-36 150 222)'/>" +
+        "<ellipse cx='182' cy='170' rx='26' ry='9' transform='rotate(-38 182 170)'/>" +
+        '</g></svg>'
+    );
+  }
+
+  /* ---------------------------------------------------------------- amorçage */
+
+  function syncCatalogue() {
+    var before = works();
+    var list = before.filter(function (w) {
+      return w.authorId !== 'u-catalogue' || (w.rights && w.rights.status === 'verified');
+    });
+    (window.PLUME_OEUVRES || []).filter(function (w) {
+      return w.rights && w.rights.status === 'verified';
+    }).forEach(function (w) {
+      var old = before.filter(function (o) { return o.id === w.id; })[0];
+      var copy = JSON.parse(JSON.stringify(w));
+      copy.likes = old ? old.likes : 0;
+      copy.views = old ? old.views : 0;
+      copy.images = [];
+      copy.featured = false;
+      list.push(copy);
+    });
+    saveWorks(list);
+  }
+
+  function seed() {
+    if (storage.get(KEY.seeded, false)) return;
+
+    var demoUser = {
+      id: 'u-demo',
+      name: 'Awa Mbala',
+      email: 'demo@plume.app',
+      password: 'plume2026',
+      role: 'auteur',
+      premiumUntil: null,
+      createdAt: nowIso()
+    };
+    var premiumUser = {
+      id: 'u-premium',
+      name: 'Kwame Osei',
+      email: 'premium@plume.app',
+      password: 'plume2026',
+      role: 'auteur',
+      premiumUntil: new Date(Date.now() + 300 * DAY).toISOString(),
+      createdAt: nowIso()
+    };
+    var readerUser = {
+      id: 'u-lecteur',
+      name: 'Nadège Ilunga',
+      email: 'lecteur@plume.app',
+      password: 'plume2026',
+      role: 'lecteur',
+      premiumUntil: null,
+      createdAt: nowIso()
+    };
+    saveUsers([demoUser, premiumUser, readerUser]);
+
+    var base = Date.now();
+    var sample = [
+      {
+        id: 'w-fleuve',
+        title: 'Le Fleuve et la Nuit',
+        kind: 'poesie',
+        content:
+          "Le fleuve murmure à la nuit\n" +
+          'des mots que personne ne traduit.\n\n' +
+          'Il porte les pirogues et les serments,\n' +
+          "les noms qu'on chuchote en partant.\n\n" +
+          "Sur la berge, une lampe s'allume,\n" +
+          "puis s'éteint, comme une promesse.\n\n" +
+          'Le fleuve ne répond jamais.\n' +
+          "Il emporte, c'est tout ce qu'on lui demande.",
+        images: [artRiver()],
+        authorId: 'u-demo',
+        authorName: 'Awa Mbala',
+        likes: 34,
+        views: 218,
+        featured: false,
+        createdAt: new Date(base - 2 * DAY).toISOString()
+      },
+      {
+        id: 'w-kinshasa',
+        title: 'Kinshasa, quatre heures du matin',
+        kind: 'roman',
+        content:
+          "La ville ne dort jamais, mais à quatre heures elle change de voix. Les taxis-bus se sont tus, les " +
+          "vendeuses de beignets n'ont pas encore installé leurs tables. Il ne reste que les chiens et le bruit " +
+          'de la pluie sur les tôles.\n\n' +
+          "Je marchais vers le fleuve parce que je n'arrivais pas à dormir, et parce que j'avais une lettre " +
+          "dans la poche que je n'osais pas ouvrir depuis trois jours.\n\n" +
+          "Au coin de l'avenue, un homme réparait une bicyclette sous une ampoule nue. Il m'a regardé, puis il a " +
+          "dit : « Tu attends quelqu'un ? » J'ai répondu non. Il a hoché la tête et il a continué à réparer. " +
+          "C'est la chose la plus gentille qu'on m'ait dite cette semaine.\n\n" +
+          "La lettre disait ce que j'avais peur de lire. Je l'ai lue au bord de l'eau, et puis je l'ai pliée, " +
+          'et je suis rentré.',
+        images: [],
+        authorId: 'u-demo',
+        authorName: 'Awa Mbala',
+        likes: 51,
+        views: 342,
+        featured: false,
+        createdAt: new Date(base - 5 * DAY).toISOString()
+      },
+      {
+        id: 'w-tambours',
+        title: 'Les Tambours de Mbuji-Mayi',
+        kind: 'bd',
+        board: [
+          {
+            id: 'b-tam-1',
+            image: artVillage(),
+            caption:
+              'Case 1 — Le village se réveille avant le soleil. Les tambours annoncent la fête des récoltes.\n\n' +
+              'NARRATION : Mbuji-Mayi, cinq heures du matin.'
+          },
+          {
+            id: 'b-tam-2',
+            image: artDrums(),
+            caption:
+              'Case 2 — Une fillette suit le son. Elle ne devrait pas être là.\n\n' +
+              'MILA : Je veux voir.\n\n' +
+              'VOIX (hors champ) : Tu es trop petite pour ce tambour-là.'
+          },
+          {
+            id: 'b-tam-3',
+            image: null,
+            caption:
+              'Case 3 — Le tambourinaire ne se retourne pas.\n\n' +
+              'LE TAMBOURINAIRE : Les tambours parlent encore à ceux qui écoutent assez longtemps.'
+          }
+        ],
+        images: [],
+        authorId: 'u-premium',
+        authorName: 'Kwame Osei',
+        likes: 27,
+        views: 159,
+        featured: true,
+        createdAt: new Date(base - 8 * DAY).toISOString()
+      },
+      {
+        id: 'w-baobab',
+        title: 'Baobab',
+        kind: 'dessin',
+        content: "Encre et aquarelle. Le baobab du quartier, dessiné à l'aube avant que la chaleur monte.",
+        images: [artBaobab()],
+        authorId: 'u-premium',
+        authorName: 'Kwame Osei',
+        likes: 63,
+        views: 401,
+        featured: true,
+        createdAt: new Date(base - 12 * DAY).toISOString()
+      },
+      {
+        id: 'w-lettre',
+        title: 'Lettre à ma grand-mère',
+        kind: 'poesie',
+        content:
+          "Tu disais que la patience est une plante\n" +
+          'qui pousse sans qu\u2019on la regarde.\n\n' +
+          "J'ai regardé. Elle n'a pas poussé plus vite.\n\n" +
+          'Tu riais de mes impatiences\n' +
+          'comme on rit des enfants qui courent\n' +
+          'après un ballon dans le vent.\n\n' +
+          'Aujourd\u2019hui je sais marcher.\n' +
+          "C'est moins drôle, mais c'est grâce à toi.",
+        images: [artFeather()],
+        authorId: 'u-demo',
+        authorName: 'Awa Mbala',
+        likes: 44,
+        views: 287,
+        featured: false,
+        createdAt: new Date(base - 16 * DAY).toISOString()
+      },
+      {
+        id: 'w-pluies',
+        title: 'Chronique des pluies',
+        kind: 'roman',
+        content:
+          'Ici, la saison des pluies ne commence pas par une averse mais par une odeur : la terre qui se ' +
+          'souvient.\n\n' +
+          'Ce roman paraîtra en trois parties, une chaque dimanche.',
+        images: [],
+        authorId: 'u-demo',
+        authorName: 'Awa Mbala',
+        likes: 0,
+        views: 0,
+        featured: false,
+        createdAt: new Date(base - 1 * DAY).toISOString(),
+        publishAt: new Date(base + 2 * DAY).toISOString()
+      }
+    ];
+    saveWorks(sample);
+
+    saveComments([
+      {
+        id: 'c-1',
+        workId: 'w-fleuve',
+        userId: 'u-premium',
+        author: 'Kwame Osei',
+        text: "La dernière strophe m'a arrêté. C'est exactement ça.",
+        createdAt: new Date(base - 1 * DAY).toISOString()
+      },
+      {
+        id: 'c-2',
+        workId: 'w-kinshasa',
+        userId: 'u-premium',
+        author: 'Kwame Osei',
+        text: "L'homme à la bicyclette. On le voit.",
+        createdAt: new Date(base - 3 * DAY).toISOString()
+      }
+    ]);
+
+    var enriched = works();
+    enriched.forEach(function (w) {
+      if (w.id !== 'w-kinshasa') return;
+      w.parts.push({
+        id: 'p-kinshasa-2',
+        title: 'Deuxième partie — Le retour',
+        text:
+          "Trois semaines plus tard, la bicyclette était réparée. L'homme m'a fait signe depuis son coin d'avenue, " +
+          'comme si nous nous étions quittés la veille. Il avait posé une seconde ampoule, plus basse, pour voir ' +
+          'les rayons.\n\n' +
+          "Je lui ai demandé son nom. Il a ri et il a dit que personne ne le lui demandait jamais, que les gens " +
+          'montaient dans le bus et regardaient leur téléphone. Puis il me l\u2019a dit quand même.\n\n' +
+          'Je suis repassé le lendemain. Et le surlendemain. Il y a des gens qui vous apprennent une ville ' +
+          "sans jamais vous faire visiter."
+      });
+    });
+    saveWorks(enriched);
+
+    var withParagraphs = comments();
+    withParagraphs.push({
+      id: 'c-3',
+      workId: 'w-kinshasa',
+      partIndex: 0,
+      paraIndex: 1,
+      userId: 'u-premium',
+      author: 'Kwame Osei',
+      text: "Cette lettre qu'on n'ose pas ouvrir. Tout le texte tient dans ce détail.",
+      createdAt: new Date(base - 3 * DAY).toISOString()
+    });
+    withParagraphs.push({
+      id: 'c-4',
+      workId: 'w-fleuve',
+      partIndex: 0,
+      paraIndex: 2,
+      userId: 'u-premium',
+      author: 'Kwame Osei',
+      text: 'Cette promesse qui s\u2019éteint : l\u2019image est juste, et elle ne s\u2019explique pas.',
+      createdAt: new Date(base - 1 * DAY).toISOString()
+    });
+    saveComments(withParagraphs);
+
+    saveLikes([]);
+    saveFollows([
+      { userId: 'u-lecteur', authorId: 'u-demo', at: new Date(base - 2 * DAY).toISOString() },
+      { userId: 'u-lecteur', authorId: 'u-premium', at: new Date(base - 4 * DAY).toISOString() },
+      { userId: 'u-premium', authorId: 'u-demo', at: new Date(base - 6 * DAY).toISOString() }
+    ]);
+
+    var ledger = [];
+    sample.forEach(function (w, wi) {
+      for (var d = 0; d < 7; d += 1) {
+        var curve = [1.7, 0.9, 0.6, 1.2, 0.8, 1.5, 0.7];
+        var perDay = Math.round(((w.views || 0) / 55) * curve[d] * (1 + (wi % 2) * 0.25));
+        for (var k = 0; k < perDay; k += 1) {
+          ledger.push({
+            workId: w.id,
+            viewer: 'seed-' + wi + '-' + d + '-' + k,
+            at: new Date(base - d * DAY + k * 60000).toISOString()
+          });
+        }
+      }
+    });
+    saveViews(ledger);
+    saveUsage([]);
+    storage.set(KEY.seeded, true);
+  }
+
+  /* ---------------------------------------------------------------- retours */
+
+  var toastTimer = null;
+  function toast(message) {
+    var el = document.getElementById('toast');
+    if (!el) return;
+    el.textContent = message;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      el.hidden = true;
+    }, 3200);
+  }
+
+  /* ---------------------------------------------------------------- routeur */
+
+  function parseRoute() {
+    var raw = (location.hash || '#/').replace(/^#/, '');
+    if (!raw || raw === '/') return { name: 'home', param: null };
+    var parts = raw.replace(/^\//, '').split('/');
+    if (parts[0] === 'oeuvre' && parts[1]) return { name: 'reader', param: parts[1] };
+    if (parts[0] === 'publier') return { name: 'publish' };
+    if (parts[0] === 'premium') return { name: 'premium' };
+    if (parts[0] === 'connexion') return { name: 'login' };
+    if (parts[0] === 'inscription') return { name: 'register' };
+    if (parts[0] === 'bibliotheque') return { name: 'library' };
+    if (parts[0] === 'atelier') return { name: 'studio' };
+    if (parts[0] === 'couverture') return { name: 'cover' };
+    if (parts[0] === 'modifier' && parts[1]) return { name: 'edit', param: parts[1] };
+    if (parts[0] === 'confidentialite') return { name: 'privacy', param: null };
+    if (parts[0] === 'cgu') return { name: 'terms', param: null };
+    return { name: 'home' };
+  }
+
+  function go(hash) {
+    location.hash = hash;
+  }
+
+  /* ---------------------------------------------------------------- nav */
+
+  function applyDataSaver() {
+    var on = !!prefs().dataSaver;
+    document.documentElement.classList.toggle('data-saver', on);
+    return on;
+  }
+
+  function renderNav() {
+    var nav = document.getElementById('nav');
+    var user = currentUser();
+    var current = parseRoute().name;
+    var saver = applyDataSaver();
+    var author = isAuthor(user);
+
+    function link(href, label, name, extra) {
+      var active = current === name ? ' aria-current="page"' : '';
+      return (
+        '<a href="' + href + '"' + active + (extra || '') + '>' + esc(label) + '</a>'
+      );
+    }
+
+    var html = link('#/', 'Accueil', 'home');
+
+    if (user) {
+      html += link('#/bibliotheque', 'Bibliothèque', 'library');
+    }
+
+    if (author) {
+      html += link('#/atelier', 'Atelier', 'studio');
+      html += link('#/publier', 'Publier', 'publish');
+      html += link('#/premium', 'Premium', 'premium');
+    }
+
+    html +=
+      '<button type="button" class="nav-toggle" id="data-saver" aria-pressed="' + saver +
+      '" data-testid="data-saver-toggle" title="Masquer les images pour économiser les données">' +
+      'Mode léger</button>';
+
+    if (user) {
+      html +=
+        '<button type="button" class="nav-switch" id="switch-role" data-testid="switch-role" ' +
+        'title="' + (author ? 'Passer en espace lecteur' : 'Passer en espace auteur') + '">' +
+        (author ? 'Mode lecteur' : 'Devenir auteur') + '</button>';
+      html +=
+        '<span class="nav-user"><span class="avatar" aria-hidden="true">' +
+        esc(user.name.slice(0, 1).toUpperCase()) +
+        '</span><span>' +
+        esc(user.name) +
+        (isPremium(user) ? ' <span class="badge-premium">Premium</span>' : '') +
+        '</span></span>';
+      html += '<button type="button" id="logout" data-testid="logout-btn">Déconnexion</button>';
+    } else {
+      html += link('#/connexion', 'Connexion', 'login');
+      html +=
+        '<a href="#/inscription" class="nav-cta" data-testid="nav-register">S\u2019inscrire</a>';
+    }
+
+    nav.innerHTML = html;
+
+    var logout = document.getElementById('logout');
+    if (logout) {
+      logout.addEventListener('click', function () {
+        storage.set(KEY.session, null);
+        toast('Tu es déconnecté.');
+        render();
+        go('#/');
+      });
+    }
+
+    var switcher = document.getElementById('switch-role');
+    if (switcher) {
+      switcher.addEventListener('click', function () {
+        var u = currentUser();
+        if (!u) return;
+        var next = isAuthor(u) ? 'lecteur' : 'auteur';
+        setRole(u, next);
+        toast(next === 'auteur'
+          ? 'Espace auteur activé : atelier, publication et premium.'
+          : 'Espace lecteur activé : lecture et bibliothèque.');
+        render();
+        go(next === 'auteur' ? '#/atelier' : '#/');
+      });
+    }
+
+    document.getElementById('data-saver').addEventListener('click', function () {
+      var next = prefs();
+      next.dataSaver = !next.dataSaver;
+      savePrefs(next);
+      applyDataSaver();
+      this.setAttribute('aria-pressed', String(next.dataSaver));
+      toast(next.dataSaver ? 'Mode léger activé : images masquées.' : 'Mode léger désactivé.');
+    });
+  }
+
+  /* ---------------------------------------------------------------- accueil */
+
+  var activeKind = '';
+
+  function workCard(work) {
+    var hasImage = work.images && work.images[0];
+    var media = hasImage
+      ? '<img src="' + esc(work.images[0]) + '" alt="" loading="lazy">'
+      : '<span class="card-glyph" aria-hidden="true">\u00ab</span>';
+    var flag = work.featured
+      ? '<span class="card-flag">Mise en avant</span>'
+      : '';
+    var serial =
+      work.parts && work.parts.length > 1
+        ? '<span class="tag tag-quiet">Série · ' + work.parts.length + ' parties</span>'
+        : '';
+    return (
+      '<a class="card" href="#/oeuvre/' + esc(work.id) + '" data-testid="work-card">' +
+      '<div class="card-media' + (hasImage ? '' : ' card-media--type') + '">' + media + flag + '</div>' +
+      '<div class="card-body">' +
+      '<span class="card-title">' + esc(work.title) + '</span>' +
+      '<span class="card-meta">' +
+      '<span class="tag">' + esc(KINDS[work.kind] || work.kind) + '</span>' +
+      '<span>' + esc(work.authorName) + '</span>' +
+      serial +
+      '</span>' +
+      '<span class="card-stats"><span>♥ ' + work.likes + '</span><span>◉ ' + work.views +
+      '</span><span>❝ ' + countComments(work.id) + '</span></span>' +
+      '</div></a>'
+    );
+  }
+
+  function viewHome() {
+    var live = works().filter(isLive);
+    var list = live.slice();
+    list.sort(function (a, b) {
+      if (!!b.featured !== !!a.featured) return b.featured ? 1 : -1;
+      return new Date(b.createdAt) - new Date(a.createdAt);
+    });
+    if (activeKind) {
+      list = list.filter(function (w) {
+        return w.kind === activeKind;
+      });
+    }
+
+    var chips = ['', 'roman', 'poesie', 'bd', 'dessin']
+      .map(function (kind) {
+        var label = kind ? KINDS[kind] : 'Tout';
+        return (
+          '<button type="button" class="chip" data-kind="' + kind + '" aria-pressed="' +
+          (activeKind === kind) +
+          '" data-testid="filter-' + (kind || 'all') + '">' + esc(label) + '</button>'
+        );
+      })
+      .join('');
+
+    var body = list.length
+      ? '<div class="grid">' + list.map(workCard).join('') + '</div>'
+      : '<div class="empty"><h2>Rien ici pour le moment</h2><p>Aucune œuvre dans cette catégorie. ' +
+        'Change de filtre, ou publie la première.</p></div>';
+
+    var viewer = currentUser();
+    var roleStrip = '';
+    if (viewer && isAuthor(viewer)) {
+      roleStrip =
+        '<div class="role-strip" data-testid="role-strip"><span><strong>Espace auteur</strong> · ' +
+        'publie, mets à jour tes œuvres, suis tes statistiques.</span>' +
+        '<span class="role-strip-links"><a href="#/atelier">Atelier</a>' +
+        '<a href="#/publier">Publier</a></span></div>';
+    } else if (viewer) {
+      roleStrip =
+        '<div class="role-strip" data-testid="role-strip"><span><strong>Espace lecteur</strong> · ' +
+        'lis, traduis, enregistre. Aucun abonnement, aucune limite.</span>' +
+        '<span class="role-strip-links"><button type="button" id="strip-become-author">Devenir auteur</button></span></div>';
+    }
+
+    var main = document.getElementById('contenu');
+    main.innerHTML =
+      '<div class="page-head"><div><p class="eyebrow">Lecture</p>' +
+      '<h1>Œuvres récentes</h1>' +
+      '<p>Romans, poésie, bandes dessinées et dessins de la communauté.</p></div>' +
+      '<p class="muted">' + plural(live.length, 'œuvre publiée', 'œuvres publiées') + '</p></div>' +
+      roleStrip +
+      '<div class="filters" role="group" aria-label="Filtrer par genre">' + chips + '</div>' +
+      body;
+
+    var stripBtn = document.getElementById('strip-become-author');
+    if (stripBtn) {
+      stripBtn.addEventListener('click', function () {
+        var u = currentUser();
+        setRole(u, 'auteur');
+        toast('Espace auteur activé : atelier, publication et premium.');
+        render();
+        go('#/atelier');
+      });
+    }
+
+    Array.prototype.forEach.call(main.querySelectorAll('.chip'), function (chip) {
+      chip.addEventListener('click', function () {
+        activeKind = chip.getAttribute('data-kind');
+        viewHome();
+      });
+    });
+
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  /* ---------------------------------------------------------------- lecture */
+
+  function isLive(work) {
+    if (!work || !work.publishAt) return true;
+    return new Date(work.publishAt).getTime() <= Date.now();
+  }
+
+  function scheduleLabel(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return (
+      d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) +
+      ' à ' +
+      d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+    );
+  }
+
+  function toLocalInput(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var pad = function (n) {
+      return (n < 10 ? '0' : '') + n;
+    };
+    return (
+      d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+      'T' + pad(d.getHours()) + ':' + pad(d.getMinutes())
+    );
+  }
+
+  function registerView(work, user) {
+    var viewer = user ? user.id : 'anonyme';
+    var ledger = views();
+    var cutoff = Date.now() - DAY;
+    var recent = ledger.filter(function (v) {
+      return v.workId === work.id && v.viewer === viewer && new Date(v.at).getTime() > cutoff;
+    });
+    if (!recent.length) {
+      ledger.push({ workId: work.id, viewer: viewer, at: nowIso() });
+      saveViews(ledger);
+      var all = works().map(function (w) {
+        if (w.id === work.id) w.views = (w.views || 0) + 1;
+        return w;
+      });
+      saveWorks(all);
+      work.views = (work.views || 0) + 1;
+    }
+  }
+
+  function translationCountToday(userId) {
+    var today = new Date().toISOString().slice(0, 10);
+    return usage().filter(function (u) {
+      return u.userId === userId && u.date === today;
+    }).length;
+  }
+
+  function mountParaThread(box, btn, work, partIndex, paraIndex) {
+    function draw() {
+      var list = commentsOn(work.id, partIndex, paraIndex).sort(function (a, b) {
+        return new Date(a.createdAt) - new Date(b.createdAt);
+      });
+      var items = list.length
+        ? list
+            .map(function (c) {
+              return (
+                '<article class="mini-comment"><p class="mini-head"><strong>' +
+                esc(c.author) +
+                '</strong> <span>· ' +
+                esc(dateFr(c.createdAt)) +
+                '</span></p><p>' +
+                esc(c.text) +
+                '</p></article>'
+              );
+            })
+            .join('')
+        : '';
+      var u = currentUser();
+      var form = u
+        ? '<form class="thread-form"><label class="sr-only" for="thread-' + partIndex + '-' + paraIndex +
+          '">Ton commentaire sur ce paragraphe</label>' +
+          '<textarea id="thread-' + partIndex + '-' + paraIndex + '" rows="2" required ' +
+          'data-testid="thread-input" placeholder="Réagis à ce paragraphe…"></textarea>' +
+          '<button class="btn btn-small" type="submit" data-testid="thread-submit">Envoyer</button></form>'
+        : '<p class="muted small"><a href="#/connexion">Connecte-toi</a> pour commenter ce paragraphe.</p>';
+
+      box.innerHTML =
+        '<div class="thread-inner">' +
+        '<p class="thread-title">' +
+        (list.length ? plural(list.length, 'commentaire sur ce paragraphe', 'commentaires sur ce paragraphe') : 'Commenter ce paragraphe') +
+        '</p>' +
+        items +
+        form +
+        '</div>';
+
+      btn.textContent = list.length ? String(list.length) : '+';
+      btn.classList.toggle('is-empty', list.length === 0);
+
+      var threadForm = box.querySelector('.thread-form');
+      if (threadForm) {
+        threadForm.addEventListener('submit', function (e) {
+          e.preventDefault();
+          var input = threadForm.querySelector('[data-testid="thread-input"]');
+          var text = input.value.trim();
+          if (!text) return;
+          var author = currentUser();
+          if (!author) return;
+          var all = comments();
+          all.push({
+            id: uid(),
+            workId: work.id,
+            partIndex: partIndex,
+            paraIndex: paraIndex,
+            userId: author.id,
+            author: author.name,
+            text: text,
+            createdAt: nowIso()
+          });
+          saveComments(all);
+          toast('Commentaire ajouté sur ce paragraphe.');
+          draw();
+          var refreshed = box.querySelector('[data-testid="thread-input"]');
+          if (refreshed) refreshed.focus();
+        });
+      }
+    }
+    draw();
+  }
+
+  function openParaThread(button) {
+    var wrap = button.parentNode;
+    var box = wrap.querySelector('.para-thread');
+    if (!box) return;
+    var wasOpen = button.getAttribute('aria-expanded') === 'true';
+    var all = document.querySelectorAll('.para-thread');
+    Array.prototype.forEach.call(all, function (el) {
+      el.hidden = true;
+    });
+    var marks = document.querySelectorAll('.para-mark');
+    Array.prototype.forEach.call(marks, function (el) {
+      el.setAttribute('aria-expanded', 'false');
+    });
+    if (wasOpen) return;
+    box.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    if (!box.getAttribute('data-mounted')) {
+      box.setAttribute('data-mounted', '1');
+      mountParaThread(
+        box,
+        button,
+        findWork(box.getAttribute('data-work')) || null,
+        Number(button.getAttribute('data-part')),
+        Number(button.getAttribute('data-para'))
+      );
+    }
+    var input = box.querySelector('textarea');
+    if (input) input.focus();
+  }
+
+  function viewReader(id) {
+    var work = findWork(id);
+    var main = document.getElementById('contenu');
+    if (!work) {
+      main.innerHTML =
+        '<div class="empty"><h2>Œuvre introuvable</h2><p>Ce lien ne correspond à aucune œuvre de cette démo.</p>' +
+        '<p style="margin-top:1.5rem"><a class="btn" href="#/">Retour à l\u2019accueil</a></p></div>';
+      return;
+    }
+
+    var user = currentUser();
+    var isOwner = !!(user && user.id === work.authorId);
+
+    if (!isLive(work) && !isOwner) {
+      main.innerHTML =
+        '<div class="empty"><h2>Pas encore publiée</h2>' +
+        '<p>Cette œuvre est programmée pour le ' + esc(scheduleLabel(work.publishAt)) + '. ' +
+        'Elle sera visible à cette date.</p>' +
+        '<p style="margin-top:1.5rem"><a class="btn" href="#/">Retour aux œuvres</a></p></div>';
+      return;
+    }
+    if (isLive(work)) registerView(work, user);
+    var liked = user
+      ? likes().some(function (l) {
+          return l.workId === work.id && l.userId === user.id;
+        })
+      : false;
+    var saved = user
+      ? library().some(function (l) {
+          return l.userId === user.id && l.workId === work.id;
+        })
+      : false;
+    var following = user
+      ? follows().some(function (f) {
+          return f.userId === user.id && f.authorId === work.authorId;
+        })
+      : false;
+
+    var gallery = (work.cover ? [work.cover] : []).concat(work.images || []);
+    var images = gallery
+      .map(function (src) {
+        return '<figure class="reader-figure"><img src="' + esc(src) + '" alt="Illustration de l\u2019œuvre"></figure>';
+      })
+      .join('');
+
+    var totalComments = countComments(work.id);
+    var minutes = readingMinutes(workText(work));
+
+    var toc =
+      work.parts.length > 1 && !(work.board || []).length
+        ? '<nav class="toc" aria-label="Sommaire"><p class="toc-title">Sommaire</p><ol>' +
+          work.parts
+            .map(function (p, i) {
+              return (
+                '<li><a href="#part-' + i + '">' + esc(p.title || 'Partie ' + (i + 1)) + '</a></li>'
+              );
+            })
+            .join('') +
+          '</ol></nav>'
+        : '';
+
+    var partsHtml = work.parts
+      .map(function (part, pi) {
+        var paras = paragraphs(part.text);
+        var body = paras.length
+          ? paras
+              .map(function (text, qi) {
+                var count = commentsOn(work.id, pi, qi).length;
+                return (
+                  '<div class="para">' +
+                  '<p class="para-text">' + esc(text) + '</p>' +
+                  '<button type="button" class="para-mark' + (count ? '' : ' is-empty') +
+                  '" data-work="' + esc(work.id) + '" data-part="' + pi + '" data-para="' + qi +
+                  '" data-testid="para-comment-' + pi + '-' + qi + '" aria-expanded="false" ' +
+                  'aria-label="' + (count ? count + ' commentaires sur ce paragraphe' : 'Commenter ce paragraphe') +
+                  '">' + (count ? count : '+') + '</button>' +
+                  '<div class="para-thread" data-work="' + esc(work.id) + '" hidden></div>' +
+                  '</div>'
+                );
+              })
+              .join('')
+          : '<p class="muted">Cette partie ne contient pas encore de texte.</p>';
+
+        var showTitle = work.parts.length > 1 || part.title;
+        return (
+          '<section class="part" id="part-' + pi + '">' +
+          (showTitle
+            ? '<h2 class="part-title">' + esc(part.title || 'Partie ' + (pi + 1)) +
+              '<span class="part-count">' + plural(paras.length, 'paragraphe', 'paragraphes') + '</span></h2>'
+            : '') +
+          '<div class="reader-body reader-body--paras' + (work.kind === 'poesie' ? ' serif' : '') + '">' + body + '</div>' +
+          '</section>'
+        );
+      })
+      .join('');
+
+    var boardHtml = (work.board || []).length
+      ? '<section class="bd-reader" data-testid="bd-reader">' +
+        work.board
+          .map(function (pl, i) {
+            var blocks = paragraphs(pl.caption);
+            return (
+              '<figure class="planche" data-testid="planche-view-' + i + '">' +
+              '<div class="planche-head"><span class="part-label">Planche ' + (i + 1) + '</span>' +
+              (pl.image ? '' : '<span class="faint">texte seul</span>') + '</div>' +
+              (pl.image
+                ? '<img class="planche-img" src="' + esc(pl.image) + '" alt="Planche ' + (i + 1) + ' de ' + esc(work.title) + '">'
+                : '') +
+              (blocks.length
+                ? '<figcaption class="planche-caption">' +
+                  blocks.map(function (b) { return '<p>' + esc(b) + '</p>'; }).join('') +
+                  '</figcaption>'
+                : '') +
+              '</figure>'
+            );
+          })
+          .join('') +
+        '</section>'
+      : '';
+
+    var generalList = commentsOn(work.id, null, null).sort(function (a, b) {
+      return new Date(b.createdAt) - new Date(a.createdAt);
+    });
+
+    var commentHtml = generalList.length
+      ? generalList
+          .map(function (c) {
+            return (
+              '<article class="comment"><div class="comment-head">' +
+              '<span class="avatar" aria-hidden="true">' + esc(c.author.slice(0, 1).toUpperCase()) + '</span>' +
+              '<strong>' + esc(c.author) + '</strong><span>· ' + esc(dateFr(c.createdAt)) + '</span></div>' +
+              '<p>' + esc(c.text) + '</p></article>'
+            );
+          })
+          .join('')
+      : '<p class="muted">Aucun commentaire général. Réagis à un paragraphe, ou laisse une impression d\u2019ensemble.</p>';
+
+    var commentForm = user
+      ? '<form class="stack" id="comment-form" style="margin-bottom:1.5rem">' +
+        '<div class="field"><label for="comment-text">Ton commentaire</label>' +
+        '<textarea id="comment-text" rows="3" data-testid="comment-input" placeholder="Réagis à cette œuvre…" required></textarea></div>' +
+        '<div><button class="btn" type="submit" data-testid="comment-btn">Publier le commentaire</button></div></form>'
+      : '<p class="muted" style="margin-bottom:1.5rem"><a href="#/connexion">Connecte-toi</a> pour commenter.</p>';
+
+    var premiumBanner = '';
+
+    main.innerHTML =
+      '<div class="narrow">' +
+      '<p class="muted" style="margin-bottom:1rem"><a href="#/">← Toutes les œuvres</a></p>' +
+      '<header class="reader-head">' +
+      '<span class="tag">' + esc(KINDS[work.kind] || work.kind) + '</span>' +
+      '<h1 data-testid="work-title">' + esc(work.title) + '</h1>' +
+      (work.source ? '<p class="muted">Source : ' + esc(work.source) + '</p>' : '') +
+      '<div class="reader-meta"><span>' + esc(work.authorName) + '</span><span>·</span>' +
+      '<span>' + esc(dateFr(work.createdAt)) + '</span><span>·</span>' +
+      '<span data-testid="view-count">◉ ' + work.views + ' lectures</span><span>·</span>' +
+      '<span>' + minutes + ' min de lecture</span></div>' +
+      '</header>' +
+      images +
+      toc +
+      '<div class="reader-actions">' +
+      '<button type="button" class="like-btn" id="like-btn" aria-pressed="' + liked + '" data-testid="like-btn">' +
+      '<span aria-hidden="true">♥</span> <span id="like-count">' + work.likes + '</span></button>' +
+      '<button type="button" class="pill-btn" id="save-btn" aria-pressed="' + saved + '" data-testid="save-btn">' +
+      (saved ? 'Dans ma bibliothèque' : 'Ajouter à ma bibliothèque') + '</button>' +
+      (isOwner
+        ? '<button type="button" class="pill-btn" id="assistant-btn" data-testid="assistant-btn">Assistance éditoriale</button>' +
+          '<a class="pill-btn" href="#/modifier/' + esc(work.id) + '" data-testid="edit-work">Mettre à jour</a>'
+        : '<button type="button" class="pill-btn" id="follow-btn" aria-pressed="' + following + '" data-testid="follow-btn">' +
+          (following ? 'Abonné · ' + esc(work.authorName) : 'Suivre ' + esc(work.authorName)) + '</button>') +
+      '<label class="sr-only" for="lang">Traduire vers</label>' +
+      '<select class="lang-select" id="lang" data-testid="lang-select"><option value="">Traduire vers…</option>' +
+      LANGUAGES.map(function (pair) {
+        return '<option value="' + pair[0] + '">' + esc(pair[1]) + '</option>';
+      }).join('') +
+      '</select>' +
+      premiumBanner +
+      '</div>' +
+      '<div id="translation-slot"></div>' +
+      '<div id="assistant-slot"></div>' +
+      (boardHtml || partsHtml) +
+      '<section class="comments"><h2>Commentaires (' + totalComments + ')</h2>' +
+      '<p class="muted small" style="margin-bottom:1rem">Les commentaires de paragraphe apparaissent dans la marge du texte. ' +
+      'Cette section rassemble les impressions générales.</p>' +
+      commentForm +
+      '<div id="comment-list">' + commentHtml + '</div></section>' +
+      '</div>';
+
+    /* commentaires de paragraphe */
+    Array.prototype.forEach.call(main.querySelectorAll('.para-mark'), function (btn) {
+      btn.addEventListener('click', function () {
+        openParaThread(btn);
+      });
+    });
+
+    /* like */
+    var likeBtn = document.getElementById('like-btn');
+    likeBtn.addEventListener('click', function () {
+      var u = currentUser();
+      if (!u) {
+        toast('Connecte-toi pour aimer une œuvre.');
+        return;
+      }
+      var entry = { workId: work.id, userId: u.id };
+      var list2 = likes();
+      var has = list2.some(function (l) {
+        return l.workId === work.id && l.userId === u.id;
+      });
+      var all = works();
+      all.forEach(function (w) {
+        if (w.id !== work.id) return;
+        w.likes = Math.max(0, (w.likes || 0) + (has ? -1 : 1));
+        work.likes = w.likes;
+      });
+      saveWorks(all);
+      if (has) {
+        saveLikes(
+          list2.filter(function (l) {
+            return !(l.workId === work.id && l.userId === u.id);
+          })
+        );
+      } else {
+        list2.push(entry);
+        saveLikes(list2);
+      }
+      likeBtn.setAttribute('aria-pressed', String(!has));
+      document.getElementById('like-count').textContent = work.likes;
+    });
+
+    /* bibliothèque */
+    document.getElementById('save-btn').addEventListener('click', function () {
+      var u = currentUser();
+      if (!u) {
+        toast('Connecte-toi pour enregistrer une œuvre.');
+        return;
+      }
+      var list3 = library();
+      var present = list3.some(function (l) {
+        return l.userId === u.id && l.workId === work.id;
+      });
+      if (present) {
+        saveLibrary(
+          list3.filter(function (l) {
+            return !(l.userId === u.id && l.workId === work.id);
+          })
+        );
+        toast('Retiré de ta bibliothèque.');
+      } else {
+        list3.push({ userId: u.id, workId: work.id, at: nowIso() });
+        saveLibrary(list3);
+        toast('Ajouté à ta bibliothèque.');
+      }
+      document.getElementById('save-btn').setAttribute('aria-pressed', String(!present));
+      document.getElementById('save-btn').textContent = present
+        ? 'Ajouter à ma bibliothèque'
+        : 'Dans ma bibliothèque';
+    });
+
+    /* suivre l'auteur */
+    var followBtn = document.getElementById('follow-btn');
+    if (followBtn) {
+      followBtn.addEventListener('click', function () {
+        var u = currentUser();
+        if (!u) {
+          toast('Connecte-toi pour suivre un auteur.');
+          return;
+        }
+        var list4 = follows();
+        var already = list4.some(function (f) {
+          return f.userId === u.id && f.authorId === work.authorId;
+        });
+        if (already) {
+          saveFollows(
+            list4.filter(function (f) {
+              return !(f.userId === u.id && f.authorId === work.authorId);
+            })
+          );
+          toast('Tu ne suis plus ' + work.authorName + '.');
+        } else {
+          list4.push({ userId: u.id, authorId: work.authorId, at: nowIso() });
+          saveFollows(list4);
+          toast('Tu suis ' + work.authorName + '. Ses prochaines parties apparaîtront en tête.');
+        }
+        followBtn.setAttribute('aria-pressed', String(!already));
+        followBtn.textContent = already
+          ? 'Suivre ' + work.authorName
+          : 'Abonné · ' + work.authorName;
+      });
+    }
+
+    /* atelier d'écriture */
+    var assistantBtn = document.getElementById('assistant-btn');
+    if (assistantBtn) {
+      assistantBtn.addEventListener('click', function () {
+        var slot = document.getElementById('assistant-slot');
+        if (slot.getAttribute('data-open') === '1') {
+          slot.innerHTML = '';
+          slot.setAttribute('data-open', '0');
+          assistantBtn.setAttribute('aria-pressed', 'false');
+          return;
+        }
+        slot.innerHTML = assistantPanel(work);
+        slot.setAttribute('data-open', '1');
+        assistantBtn.setAttribute('aria-pressed', 'true');
+        bindAssistant(slot, work);
+      });
+    }
+
+    /* traduction */
+    document.getElementById('lang').addEventListener('change', function (e) {
+      var target = e.target.value;
+      var slot = document.getElementById('translation-slot');
+      if (!target) {
+        slot.innerHTML = '';
+        return;
+      }
+      var u = currentUser();
+      if (!u) {
+        slot.innerHTML =
+          '<div class="msg msg-error">Connecte-toi pour traduire une œuvre. ' +
+          '<a href="#/connexion">Se connecter</a></div>';
+        e.target.value = '';
+        return;
+      }
+      var log = usage();
+      log.push({ userId: u.id, date: new Date().toISOString().slice(0, 10), type: 'translate' });
+      saveUsage(log);
+
+      var label = LANGUAGES.filter(function (p) {
+        return p[0] === target;
+      })[0][1];
+      slot.innerHTML =
+        '<div class="translation-panel" data-testid="translation-panel">' +
+        '<h3>Traduction vers ' + esc(label) + ' <span class="tag">simulée</span></h3>' +
+        '<p class="muted" style="margin-bottom:0.75rem">Dans cette démo, le texte original est réaffiché : ' +
+        'aucune traduction réelle n\u2019est effectuée. La version connectée appelle Claude.</p>' +
+        '<div class="reader-body serif">' + esc(workText(work)) + '</div>' +
+        '<p class="faint" style="margin-top:1rem">Traduction offerte aux lecteurs : aucune limite, aucun abonnement.</p>' +
+        '</div>';
+    });
+
+    /* commentaire général */
+    var form = document.getElementById('comment-form');
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var input = document.getElementById('comment-text');
+        var text = input.value.trim();
+        if (!text) return;
+        var u = currentUser();
+        var all = comments();
+        all.push({
+          id: uid(),
+          workId: work.id,
+          partIndex: null,
+          paraIndex: null,
+          userId: u.id,
+          author: u.name,
+          text: text,
+          createdAt: nowIso()
+        });
+        saveComments(all);
+        toast('Commentaire publié.');
+        viewReader(work.id);
+      });
+    }
+
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  /* ---------------------------------------------------------------- auth */
+
+  function viewAuth(mode) {
+    var isLogin = mode === 'login';
+    var main = document.getElementById('contenu');
+
+    var roles =
+      '<fieldset class="field role-field"><legend>Je me connecte comme</legend>' +
+      '<div class="role-choice">' +
+      '<button type="button" class="role-card" data-role="lecteur" data-testid="role-lecteur" aria-pressed="false">' +
+      '<strong>Lecteur</strong><span>Lire, traduire, enregistrer, commenter. Gratuit, sans limite.</span></button>' +
+      '<button type="button" class="role-card" data-role="auteur" data-testid="role-auteur" aria-pressed="false">' +
+      '<strong>Auteur</strong><span>Publier, planches de BD, atelier d\u2019écriture, couvertures.</span></button>' +
+      '</div>' +
+      '<span class="hint">Les deux espaces sont différents. Tu pourras changer d\u2019espace \u00e0 tout moment, ' +
+      'sans perdre ton compte.</span></fieldset>';
+
+    main.innerHTML =
+      '<div class="narrow">' +
+      '<div class="page-head"><div><p class="eyebrow">Compte</p>' +
+      '<h1>' + (isLogin ? 'Connexion' : 'Créer un compte') + '</h1>' +
+      '<p>' + (isLogin
+        ? 'Choisis ton espace : les deux expériences ne sont pas les mêmes.'
+        : 'Choisis d\u2019abord ton espace, puis crée ton compte. C\u2019est gratuit.') + '</p></div></div>' +
+      '<form class="form-card stack" id="auth-form">' +
+      roles +
+      (isLogin
+        ? ''
+        : '<div class="field"><label for="name">Nom d\u2019auteur</label>' +
+          '<input id="name" name="name" type="text" autocomplete="name" required data-testid="name-input"></div>') +
+      '<div class="field"><label for="email">Adresse e-mail</label>' +
+      '<input id="email" name="email" type="email" autocomplete="email" required data-testid="email-input"></div>' +
+      '<div class="field"><label for="password">Mot de passe</label>' +
+      '<input id="password" name="password" type="password" autocomplete="' +
+      (isLogin ? 'current-password' : 'new-password') + '" required minlength="6" data-testid="password-input">' +
+      (isLogin ? '' : '<span class="hint">Six caractères minimum.</span>') +
+      '</div>' +
+      '<div id="auth-error"></div>' +
+      '<div><button class="btn" type="submit" data-testid="submit-btn">' +
+      (isLogin ? 'Entrer dans mon espace' : 'Créer mon compte') + '</button></div>' +
+      '<p class="muted">' +
+      (isLogin
+        ? 'Pas encore de compte ? <a href="#/inscription">S\u2019inscrire</a>'
+        : 'Déjà inscrit ? <a href="#/connexion">Se connecter</a>') +
+      '</p>' +
+      '<div class="msg msg-note">Comptes de démonstration : <strong>demo@plume.app</strong> (auteur), ' +
+      '<strong>premium@plume.app</strong> (auteur premium) et <strong>lecteur@plume.app</strong> (lecteur), ' +
+      'mot de passe <strong>plume2026</strong>.</div>' +
+      '</form></div>';
+
+    var chosen = '';
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-role]'), function (btn) {
+      btn.addEventListener('click', function () {
+        chosen = btn.getAttribute('data-role');
+        Array.prototype.forEach.call(document.querySelectorAll('[data-role]'), function (other) {
+          other.setAttribute('aria-pressed', String(other === btn));
+        });
+      });
+    });
+
+    document.getElementById('auth-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var errorSlot = document.getElementById('auth-error');
+      errorSlot.innerHTML = '';
+      var email = document.getElementById('email').value.trim().toLowerCase();
+      var password = document.getElementById('password').value;
+      var name = isLogin ? '' : document.getElementById('name').value.trim();
+
+      if (!chosen) {
+        errorSlot.innerHTML =
+          '<div class="msg msg-error">Choisis ton espace : lecteur ou auteur. ' +
+          'Les deux exp\u00e9riences sont diff\u00e9rentes.</div>';
+        return;
+      }
+
+      if (!isLogin && name.length < 2) {
+        errorSlot.innerHTML = '<div class="msg msg-error">Indique un nom d\u2019auteur d\u2019au moins deux caract\u00e8res.</div>';
+        return;
+      }
+
+      var list = users();
+
+      if (isLogin) {
+        var found = list.filter(function (u) {
+          return u.email === email && u.password === password;
+        })[0];
+        if (!found) {
+          errorSlot.innerHTML =
+            '<div class="msg msg-error">E-mail ou mot de passe incorrect. ' +
+            'Tu peux utiliser un compte de d\u00e9monstration.</div>';
+          return;
+        }
+        storage.set(KEY.session, found.id);
+        setRole(found, chosen);
+        toast('Bienvenue, ' + found.name + '. Espace ' + (chosen === 'auteur' ? 'auteur' : 'lecteur') + '.');
+        render();
+        go(chosen === 'auteur' ? '#/atelier' : '#/');
+        return;
+      }
+
+      if (
+        list.some(function (u) {
+          return u.email === email;
+        })
+      ) {
+        errorSlot.innerHTML =
+          '<div class="msg msg-error">Cette adresse est d\u00e9j\u00e0 utilis\u00e9e. <a href="#/connexion">Se connecter</a></div>';
+        return;
+      }
+      if (password.length < 6) {
+        errorSlot.innerHTML = '<div class="msg msg-error">Le mot de passe doit faire six caract\u00e8res minimum.</div>';
+        return;
+      }
+
+      var user = {
+        id: 'u-' + uid(),
+        name: name,
+        email: email,
+        password: password,
+        role: chosen,
+        premiumUntil: null,
+        createdAt: nowIso()
+      };
+      list.push(user);
+      saveUsers(list);
+      storage.set(KEY.session, user.id);
+      toast('Compte cr\u00e9\u00e9. Bienvenue, ' + user.name + '.');
+      render();
+      go(chosen === 'auteur' ? '#/atelier' : '#/');
+    });
+  }
+
+  /* ---------------------------------------------------------------- publier */
+
+  var draft = { images: [], cover: null };
+
+  function viewPublish(editId) {
+    var user = currentUser();
+    var main = document.getElementById('contenu');
+    if (!user) {
+      main.innerHTML =
+        '<div class="empty"><h2>Connexion requise</h2>' +
+        '<p>Tu dois être connecté pour publier une œuvre.</p>' +
+        '<p style="margin-top:1.5rem"><a class="btn" href="#/connexion">Se connecter</a></p></div>';
+      return;
+    }
+    if (!isAuthor(user)) {
+      main.innerHTML =
+        '<div class="empty"><h2>Espace auteur requis</h2>' +
+        '<p>Publier fait partie de l\u2019espace auteur. Ton compte lecteur reste intact : ' +
+        'tu peux passer en auteur quand tu veux, et revenir ensuite.</p>' +
+        '<p style="margin-top:1.5rem"><button type="button" class="btn" id="become-author">' +
+        'Passer en espace auteur</button></p></div>';
+      document.getElementById('become-author').addEventListener('click', function () {
+        setRole(user, 'auteur');
+        toast('Espace auteur activé.');
+        render();
+        go('#/publier');
+      });
+      return;
+    }
+
+    var editing = null;
+    if (editId) {
+      var existing = findWork(editId);
+      if (!existing || existing.authorId !== user.id) {
+        main.innerHTML =
+          '<div class="empty"><h2>Modification impossible</h2>' +
+          '<p>Cette œuvre n\u2019existe pas, ou elle ne t\u2019appartient pas.</p>' +
+          '<p style="margin-top:1.5rem"><a class="btn" href="#/">Retour \u00e0 l\u2019accueil</a></p></div>';
+        return;
+      }
+      editing = existing;
+    }
+
+    var state = {
+      parts: [{ title: '', text: '' }],
+      board: [{ id: 'b-' + uid(), caption: '', image: null }],
+      cover: editing ? editing.cover || null : draft.cover,
+      images: editing ? (editing.images || []).slice() : draft.images.slice()
+    };
+
+    if (editing) {
+      state.parts = editing.parts.map(function (p) {
+        return { title: p.title || '', text: p.text || '' };
+      });
+      if (!state.parts.length) state.parts = [{ title: '', text: '' }];
+      if (editing.board && editing.board.length) {
+        state.board = editing.board.map(function (b, i) {
+          return {
+            id: b.id || 'b-' + i + '-' + uid(),
+            caption: b.caption || '',
+            image: b.image || null
+          };
+        });
+      }
+    }
+
+    main.innerHTML =
+      '<div class="narrow">' +
+      '<div class="page-head"><div><p class="eyebrow">' + (editing ? 'Mise à jour' : 'Écriture') + '</p>' +
+      '<h1 data-testid="publish-heading">' + (editing ? 'Modifier l\u2019œuvre' : 'Publier une œuvre') + '</h1>' +
+      '<p>' + (editing
+        ? 'Les modifications remplacent la version en ligne. Les lectures, les likes et les commentaires sont conservés.'
+        : 'Une partie ou plusieurs, du texte, des images, ou les deux. Tout reste dans ce navigateur.') + '</p></div></div>' +
+      '<form class="form-card stack" id="publish-form">' +
+      '<div class="field"><label for="title">Titre</label>' +
+      '<input id="title" type="text" required data-testid="title-input" placeholder="Le titre de ton œuvre" value="' +
+      (editing ? esc(editing.title) : '') + '"></div>' +
+      '<div class="field"><label for="kind">Genre</label>' +
+      '<select id="kind" data-testid="kind-select">' +
+      Object.keys(KINDS).map(function (k) {
+        var sel = editing && editing.kind === k ? ' selected' : '';
+        return '<option value="' + k + '"' + sel + '>' + KINDS[k] + '</option>';
+      }).join('') +
+      '</select>' +
+      '<span class="hint">Le genre BD ouvre un éditeur de planches, différent de l\u2019éditeur de texte.</span></div>' +
+      '<div class="field"><label for="publish-at">Publication programmée</label>' +
+      '<input id="publish-at" type="datetime-local" data-testid="publish-at" value="' +
+      (editing && editing.publishAt && !isLive(editing) ? toLocalInput(editing.publishAt) : '') + '">' +
+      '<span class="hint">Laisse vide pour publier tout de suite. Sinon, l\u2019œuvre reste invisible ' +
+      'aux lecteurs jusqu\u2019à la date et l\u2019heure choisies.</span></div>' +
+      '<div class="field"><span class="label-like">Couverture</span>' +
+      '<div id="cover-slot"></div>' +
+      '<p class="hint">Une couverture typographique prend une minute dans le ' +
+      '<a href="#/couverture">studio de couvertures</a>. Tu peux aussi ajouter une image ci-dessous.</p></div>' +
+      '<div id="editor-slot"></div>' +
+      '<div id="assist-slot" data-testid="publish-assist"></div>' +
+      '<div id="publish-error"></div>' +
+      '<div><button class="btn" type="submit" data-testid="publish-btn">' +
+      (editing ? 'Enregistrer les modifications' : 'Publier l\u2019œuvre') + '</button></div>' +
+      '</form></div>';
+
+    var editorSlot = document.getElementById('editor-slot');
+    var errorSlot = document.getElementById('publish-error');
+    var kindSelect = document.getElementById('kind');
+
+    /* -------------------------------------------------- éditeur de texte */
+
+    function syncParts() {
+      var titles = editorSlot.querySelectorAll('[data-part-title]');
+      var texts = editorSlot.querySelectorAll('[data-part-text]');
+      state.parts = [];
+      for (var i = 0; i < texts.length; i += 1) {
+        state.parts.push({
+          title: titles[i] ? titles[i].value : '',
+          text: texts[i].value
+        });
+      }
+    }
+
+    function drawPartsEditor() {
+      editorSlot.innerHTML =
+        '<div class="parts-head"><h2 class="section-title">Parties</h2>' +
+        '<button type="button" class="btn btn-quiet btn-small" id="add-part" data-testid="add-part">Ajouter une partie</button></div>' +
+        '<div class="msg msg-note small">Chaque ligne vide crée un paragraphe, et donc un fil de commentaires ' +
+        'dans la marge.</div>' +
+        '<div id="parts-slot"></div>' +
+        '<div class="field"><label for="images">Images</label>' +
+        '<label class="planche-file"><span>Choisir des images</span>' +
+        '<input id="images" type="file" accept="image/png,image/jpeg,image/webp" multiple data-testid="image-input">' +
+        '</label>' +
+        '<span class="hint">JPG, PNG ou WebP, quatre images au plus. Redimensionnées à 1000 px ' +
+        'pour tenir dans le navigateur.</span></div>' +
+        '<div class="preview-strip" id="preview"></div>';
+
+      var partsSlot = document.getElementById('parts-slot');
+
+      function drawParts() {
+        partsSlot.innerHTML = state.parts
+          .map(function (part, i) {
+            return (
+              '<div class="part-block">' +
+              '<div class="part-block-head"><span class="part-label">Partie ' + (i + 1) + '</span>' +
+              (state.parts.length > 1
+                ? '<button type="button" class="link-btn" data-remove-part="' + i + '">Retirer</button>'
+                : '') +
+              '</div>' +
+              '<div class="field"><label for="part-title-' + i + '">Titre de la partie (optionnel)</label>' +
+              '<input id="part-title-' + i + '" type="text" data-part-title="' + i + '" ' +
+              'data-testid="part-title-' + i + '" value="' + esc(part.title) + '" ' +
+              'placeholder="Chapitre 1, ou laisser vide"></div>' +
+              '<div class="field"><label for="part-text-' + i + '">Texte</label>' +
+              '<textarea id="part-text-' + i + '" rows="10" data-part-text="' + i + '" ' +
+              'data-testid="part-text-' + i + '" placeholder="Écris ici. Laisse une ligne vide entre les paragraphes.">' +
+              esc(part.text) + '</textarea></div>' +
+              '</div>'
+            );
+          })
+          .join('');
+
+        Array.prototype.forEach.call(partsSlot.querySelectorAll('[data-remove-part]'), function (btn) {
+          btn.addEventListener('click', function () {
+            syncParts();
+            state.parts.splice(Number(btn.getAttribute('data-remove-part')), 1);
+            drawParts();
+          });
+        });
+      }
+      drawParts();
+
+      document.getElementById('add-part').addEventListener('click', function () {
+        syncParts();
+        state.parts.push({ title: '', text: '' });
+        drawParts();
+        var last = partsSlot.querySelectorAll('textarea');
+        if (last.length) last[last.length - 1].focus();
+      });
+
+      document.getElementById('images').addEventListener('change', function (e) {
+        var files = Array.prototype.slice.call(e.target.files || []);
+        errorSlot.innerHTML = '';
+        files.forEach(function (file) {
+          if (state.images.length >= 4) return;
+          if (file.size > 6 * 1024 * 1024) {
+            errorSlot.innerHTML = '<div class="msg msg-error">Image trop lourde : 6 Mo maximum.</div>';
+            return;
+          }
+          shrinkImage(file)
+            .then(function (dataUrl) {
+              state.images.push(dataUrl);
+              drawPreview();
+            })
+            .catch(function () {
+              errorSlot.innerHTML = '<div class="msg msg-error">Lecture de l\u2019image impossible.</div>';
+            });
+        });
+        e.target.value = '';
+      });
+
+      function drawPreview() {
+        document.getElementById('preview').innerHTML = state.images
+          .map(function (src, i) {
+            return (
+              '<figure><img src="' + esc(src) + '" alt="Aperçu ' + (i + 1) + '">' +
+              '<button type="button" class="link-btn" data-remove-image="' + i + '" ' +
+              'style="position:absolute;bottom:0;right:0;background:#fff;padding:0 4px;font-size:11px">retirer</button></figure>'
+            );
+          })
+          .join('');
+        Array.prototype.forEach.call(document.querySelectorAll('[data-remove-image]'), function (btn) {
+          btn.addEventListener('click', function () {
+            state.images.splice(Number(btn.getAttribute('data-remove-image')), 1);
+            drawPreview();
+          });
+        });
+      }
+      drawPreview();
+    }
+
+    /* --------------------------------------------------- éditeur de BD */
+
+    function drawBoardEditor() {
+      editorSlot.innerHTML =
+        '<div class="parts-head"><h2 class="section-title">Planches</h2>' +
+        '<button type="button" class="btn btn-quiet btn-small" id="add-planche" data-testid="add-planche">' +
+        'Ajouter une planche</button></div>' +
+        '<div class="bd-note">' +
+        '<strong>Mode BD.</strong> Une planche, c\u2019est une image et son texte : didascalies, dialogues, ' +
+        'bruitages. L\u2019ordre des planches est l\u2019ordre de lecture, tu peux les déplacer. ' +
+        'Format conseillé : 1200 × 1800 px, lecture verticale.' +
+        '</div>' +
+        '<div class="storyboard" id="storyboard" data-testid="storyboard"></div>' +
+        '<div id="board-slot"></div>';
+
+      var boardSlot = document.getElementById('board-slot');
+
+      function drawBoard() {
+        boardSlot.innerHTML = state.board
+          .map(function (pl, i) {
+            return (
+              '<div class="planche-block" data-testid="planche-' + i + '">' +
+              '<div class="part-block-head"><span class="part-label">Planche ' + (i + 1) + '</span>' +
+              '<span class="planche-tools">' +
+              '<button type="button" class="link-btn" data-move="' + i + '" data-dir="-1"' +
+              (i === 0 ? ' disabled' : '') + '>Monter</button>' +
+              '<button type="button" class="link-btn" data-move="' + i + '" data-dir="1"' +
+              (i === state.board.length - 1 ? ' disabled' : '') + '>Descendre</button>' +
+              (state.board.length > 1
+                ? '<button type="button" class="link-btn" data-remove-planche="' + i + '">Retirer</button>'
+                : '') +
+              '</span></div>' +
+              '<div class="planche-grid">' +
+              '<div class="planche-drop">' +
+              (pl.image
+                ? '<img src="' + esc(pl.image) + '" alt="Planche ' + (i + 1) + '">'
+                : '<span class="planche-empty">Aucune image</span>') +
+              '<label class="planche-file"><span>' + (pl.image ? 'Remplacer l\u2019image' : 'Choisir une image') + '</span>' +
+              '<input type="file" accept="image/png,image/jpeg,image/webp" data-planche-file="' + i + '" ' +
+              'data-testid="planche-file-' + i + '"></label>' +
+              (pl.image
+                ? '<button type="button" class="link-btn" data-clear-planche="' + i + '">Enlever l\u2019image</button>'
+                : '') +
+              '</div>' +
+              '<div class="field"><label for="planche-text-' + i + '">Didascalies et dialogues</label>' +
+              '<textarea id="planche-text-' + i + '" rows="8" data-planche-text="' + i + '" ' +
+              'data-testid="planche-text-' + i + '" placeholder="Case 1 — La ville, vue du fleuve.\n\n' +
+              'MILA : Tu es venu seul ?\n\nCase 2 — Il ne répond pas.">' + esc(pl.caption) + '</textarea>' +
+              '<span class="hint">Va à la ligne entre les cases. Les dialogues s\u2019écrivent ' +
+              'NOM : réplique.</span></div>' +
+              '</div></div>'
+            );
+          })
+          .join('');
+
+        document.getElementById('storyboard').innerHTML =
+          '<p class="faint">Aperçu de l\u2019ordre de lecture</p><div class="storyboard-grid">' +
+          state.board
+            .map(function (pl, i) {
+              return (
+                '<figure class="storyboard-cell">' +
+                (pl.image
+                  ? '<img src="' + esc(pl.image) + '" alt="Aperçu planche ' + (i + 1) + '">'
+                  : '<span class="storyboard-blank">' + (i + 1) + '</span>') +
+                '<figcaption>P' + (i + 1) + '</figcaption></figure>'
+              );
+            })
+            .join('') +
+          '</div>';
+
+        Array.prototype.forEach.call(boardSlot.querySelectorAll('[data-planche-text]'), function (ta) {
+          ta.addEventListener('input', function () {
+            state.board[Number(ta.getAttribute('data-planche-text'))].caption = ta.value;
+          });
+        });
+
+        Array.prototype.forEach.call(boardSlot.querySelectorAll('[data-planche-file]'), function (input) {
+          input.addEventListener('change', function (e) {
+            var file = (e.target.files || [])[0];
+            var idx = Number(input.getAttribute('data-planche-file'));
+            if (!file) return;
+            if (file.size > 8 * 1024 * 1024) {
+              errorSlot.innerHTML = '<div class="msg msg-error">Image trop lourde : 8 Mo maximum par planche.</div>';
+              return;
+            }
+            shrinkImage(file)
+              .then(function (dataUrl) {
+                state.board[idx].image = dataUrl;
+                drawBoard();
+              })
+              .catch(function () {
+                errorSlot.innerHTML = '<div class="msg msg-error">Lecture de l\u2019image impossible.</div>';
+              });
+          });
+        });
+
+        Array.prototype.forEach.call(boardSlot.querySelectorAll('[data-move]'), function (btn) {
+          btn.addEventListener('click', function () {
+            var i = Number(btn.getAttribute('data-move'));
+            var j = i + Number(btn.getAttribute('data-dir'));
+            if (j < 0 || j >= state.board.length) return;
+            var moved = state.board.splice(i, 1)[0];
+            state.board.splice(j, 0, moved);
+            drawBoard();
+          });
+        });
+
+        Array.prototype.forEach.call(boardSlot.querySelectorAll('[data-remove-planche]'), function (btn) {
+          btn.addEventListener('click', function () {
+            state.board.splice(Number(btn.getAttribute('data-remove-planche')), 1);
+            drawBoard();
+          });
+        });
+
+        Array.prototype.forEach.call(boardSlot.querySelectorAll('[data-clear-planche]'), function (btn) {
+          btn.addEventListener('click', function () {
+            state.board[Number(btn.getAttribute('data-clear-planche'))].image = null;
+            drawBoard();
+          });
+        });
+      }
+      drawBoard();
+
+      document.getElementById('add-planche').addEventListener('click', function () {
+        state.board.push({ id: 'b-' + uid(), caption: '', image: null });
+        drawBoard();
+        var last = boardSlot.querySelectorAll('textarea');
+        if (last.length) last[last.length - 1].focus();
+      });
+    }
+
+    function drawEditor() {
+      if (kindSelect.value === 'bd') drawBoardEditor();
+      else drawPartsEditor();
+    }
+    drawEditor();
+
+    kindSelect.addEventListener('change', function () {
+      errorSlot.innerHTML = '';
+      drawEditor();
+      drawAssist();
+    });
+
+    /* ------------------------------------------- assistance éditoriale */
+
+    var assistWork = { title: '', kind: 'roman', parts: [], board: [] };
+
+    function refreshAssist() {
+      var isBd = kindSelect.value === 'bd';
+      assistWork.title = document.getElementById('title').value;
+      assistWork.kind = kindSelect.value;
+      if (isBd) {
+        assistWork.parts = [];
+        assistWork.board = state.board
+          .filter(function (b) {
+            return (b.caption && b.caption.trim().length > 0) || b.image;
+          })
+          .map(function (b) {
+            return { id: b.id, caption: b.caption || '', image: b.image };
+          });
+      } else {
+        var texts = editorSlot.querySelectorAll('[data-part-text]');
+        var titles = editorSlot.querySelectorAll('[data-part-title]');
+        assistWork.parts = [];
+        for (var i = 0; i < texts.length; i += 1) {
+          assistWork.parts.push({
+            id: 'p' + i,
+            title: titles[i] ? titles[i].value : '',
+            text: texts[i].value
+          });
+        }
+        assistWork.board = [];
+      }
+    }
+
+    function drawAssist() {
+      var slot = document.getElementById('assist-slot');
+      refreshAssist();
+      slot.innerHTML =
+        assistantPanel(assistWork) +
+        '<p class="hint">L\u2019analyse porte sur ce que tu viens d\u2019écrire dans l\u2019éditeur, sans quitter la page.</p>';
+      bindAssistant(slot, assistWork, refreshAssist);
+    }
+    drawAssist();
+
+    /* ------------------------------------------------------- couverture */
+
+    function drawCoverSlot() {
+      var slot = document.getElementById('cover-slot');
+      slot.innerHTML = state.cover
+        ? '<figure class="cover-thumb"><img src="' + esc(state.cover) + '" alt="Couverture prête">' +
+          '<button type="button" class="link-btn" id="drop-cover">Retirer</button></figure>'
+        : '<p class="muted small">Aucune couverture. Ce n\u2019est pas obligatoire.</p>';
+      var drop = document.getElementById('drop-cover');
+      if (drop) {
+        drop.addEventListener('click', function () {
+          state.cover = null;
+          drawCoverSlot();
+        });
+      }
+    }
+    drawCoverSlot();
+
+    /* ---------------------------------------------------------- envoi */
+
+    document.getElementById('publish-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      errorSlot.innerHTML = '';
+      var title = document.getElementById('title').value.trim();
+      var kind = kindSelect.value;
+      var isBd = kind === 'bd';
+      var atRaw = document.getElementById('publish-at').value;
+      var publishAt = null;
+      if (atRaw) {
+        var atTs = new Date(atRaw).getTime();
+        if (!isNaN(atTs) && atTs > Date.now()) publishAt = new Date(atTs).toISOString();
+      }
+      if (!isBd) syncParts();
+
+      if (title.length < 2) {
+        errorSlot.innerHTML = '<div class="msg msg-error">Donne un titre à ton œuvre.</div>';
+        return;
+      }
+
+      var filled = state.parts.filter(function (p) {
+        return p.text.trim().length > 0;
+      });
+      var board = state.board.filter(function (b) {
+        return (b.caption && b.caption.trim().length > 0) || b.image;
+      });
+
+      if (isBd && !board.length) {
+        errorSlot.innerHTML =
+          '<div class="msg msg-error">Ajoute au moins une planche : une image, des dialogues, ou les deux.</div>';
+        return;
+      }
+      if (!isBd && !filled.length && !state.images.length && !state.cover) {
+        errorSlot.innerHTML = '<div class="msg msg-error">Ajoute du texte ou au moins une image.</div>';
+        return;
+      }
+
+      var all = works();
+      var premium = isPremium(user);
+      var now = nowIso();
+
+      var parts = (filled.length ? filled : [{ title: '', text: '' }]).map(function (p, i) {
+        return {
+          id: 'p-' + i + '-' + uid(),
+          title: p.title.trim(),
+          text: p.text.trim()
+        };
+      });
+
+      var payload = {
+        title: title,
+        kind: kind,
+        parts: isBd ? [] : parts,
+        board: isBd
+          ? board.map(function (b, i) {
+              return {
+                id: 'b-' + i + '-' + uid(),
+                caption: (b.caption || '').trim(),
+                image: b.image || null
+              };
+            })
+          : [],
+        cover: state.cover,
+        images: state.images.slice(),
+        publishAt: publishAt,
+        updatedAt: now
+      };
+
+      if (editing) {
+        all.forEach(function (w) {
+          if (w.id !== editing.id) return;
+          w.title = payload.title;
+          w.kind = payload.kind;
+          w.parts = payload.parts;
+          w.board = payload.board;
+          w.cover = payload.cover;
+          w.images = payload.images;
+          w.publishAt = payload.publishAt;
+          w.updatedAt = payload.updatedAt;
+        });
+        saveWorks(all);
+        toast(payload.publishAt
+          ? 'Œuvre mise à jour, publication programmée pour le ' + scheduleLabel(payload.publishAt) + '.'
+          : 'Œuvre mise à jour.');
+        go(payload.publishAt ? '#/atelier' : '#/oeuvre/' + editing.id);
+        return;
+      }
+
+      all.push({
+        id: 'w-' + uid(),
+        title: payload.title,
+        kind: payload.kind,
+        parts: payload.parts,
+        board: payload.board,
+        cover: payload.cover,
+        images: payload.images,
+        authorId: user.id,
+        authorName: user.name,
+        likes: 0,
+        views: 0,
+        featured: premium,
+        publishAt: payload.publishAt,
+        createdAt: now,
+        updatedAt: now
+      });
+      saveWorks(all);
+      var newId = all[all.length - 1].id;
+      draft = { images: [], cover: null };
+      if (payload.publishAt) {
+        toast('Publication programmée pour le ' + scheduleLabel(payload.publishAt) + '.');
+        go('#/atelier');
+        return;
+      }
+      toast(isBd
+        ? 'BD publiée : ' + board.length + (board.length > 1 ? ' planches.' : ' planche.')
+        : (filled.length > 1 ? 'Œuvre publiée en ' + filled.length + ' parties.' : 'Œuvre publiée.'));
+      go('#/oeuvre/' + newId);
+    });
+  }
+
+  function shrinkImage(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = function () {
+        var img = new Image();
+        img.onerror = reject;
+        img.onload = function () {
+          var max = 1000;
+          var scale = Math.min(1, max / Math.max(img.width, img.height));
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          try {
+            resolve(canvas.toDataURL('image/jpeg', 0.82));
+          } catch (err) {
+            reject(err);
+          }
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /* ---------------------------------------------------------------- premium */
+
+  function viewPremium() {
+    var user = currentUser();
+    var main = document.getElementById('contenu');
+
+    if (!user || !isAuthor(user)) {
+      main.innerHTML =
+        '<div class="empty"><h2>Le Premium est réservé aux auteurs</h2>' +
+        '<p>La lecture reste gratuite, sans limite et sans abonnement : les œuvres, les traductions, ' +
+        'la bibliothèque et les commentaires ne coûtent rien, jamais.</p>' +
+        '<p class="muted small" style="margin-top:0.75rem">Le Premium finance des outils d\u2019écriture : ' +
+        'assistance éditoriale illimitée, couvertures assistées, mise en avant.</p>' +
+        '<p style="margin-top:1.5rem"><button type="button" class="btn" id="become-author-premium">' +
+        'Passer en espace auteur</button></p></div>';
+      document.getElementById('become-author-premium').addEventListener('click', function () {
+        var u = currentUser();
+        if (!u) {
+          go('#/connexion');
+          return;
+        }
+        setRole(u, 'auteur');
+        toast('Espace auteur activé.');
+        render();
+        go('#/premium');
+      });
+      return;
+    }
+
+    var premium = isPremium(user);
+
+    var status = premium
+      ? '<div class="msg msg-ok" data-testid="premium-status">Ton abonnement est actif jusqu\u2019au ' +
+        esc(dateFr(user.premiumUntil)) + '.</div>'
+      : '<div class="msg msg-note" data-testid="premium-status">Tu es sur l\u2019offre auteur gratuite : ' + FREE_ASSISTS_PER_DAY +
+        ' analyses éditoriales et ' + FREE_COVER_AI_PER_DAY + ' séance de couverture assistée par jour.</div>';
+
+    main.innerHTML =
+      '<div class="page-head"><div><p class="eyebrow">Abonnement auteur</p><h1>Premium</h1>' +
+      '<p>Des outils pour écrire mieux. Les lecteurs ne paient jamais.</p></div></div>' +
+      status +
+      '<div class="msg msg-note principle">Aucune œuvre n\u2019est mise sous clé. La lecture, les traductions ' +
+      'et la bibliothèque sont gratuites pour tout le monde. L\u2019abonnement finance l\u2019atelier de l\u2019auteur, ' +
+      'pas l\u2019accès des lecteurs.</div>' +
+      '<div class="card-plans">' +
+      '<section class="plan"><h2>Auteur gratuit</h2><p class="price">0 F</p>' +
+      '<ul><li>Publier en parties et en planches de BD</li>' +
+      '<li>Commentaires par paragraphe</li><li>Statistiques de ton atelier</li>' +
+      '<li>' + FREE_ASSISTS_PER_DAY + ' analyses éditoriales par jour (relecture, rythme, structure)</li>' +
+      '<li>' + FREE_COVER_AI_PER_DAY + ' couverture assistée par jour</li>' +
+      '<li>Couvertures 600 × 900</li></ul></section>' +
+      '<section class="plan featured"><h2>Premium mensuel</h2><p class="price">2 500 FCFA<span class="muted"> / mois</span></p>' +
+      '<ul><li>Analyses éditoriales illimitées</li><li>Couvertures assistées illimitées</li>' +
+      '<li>Couvertures haute résolution 1000 × 1500</li><li>Œuvres mises en avant</li>' +
+      '<li>Export des statistiques</li></ul></section>' +
+      '<section class="plan"><h2>Premium annuel</h2><p class="price">25 000 FCFA<span class="muted"> / an</span></p>' +
+      '<ul><li>Tout le mensuel</li><li>Deux mois offerts</li></ul></section>' +
+      '</div>' +
+      '<div class="narrow" style="margin-inline:0">' +
+      '<form class="form-card stack" id="pay-form">' +
+      '<h2 style="font-size:var(--text-lg)">Payer par mobile money</h2>' +
+      '<p class="muted">Démonstration : le paiement n\u2019est pas réel. Aucune somme n\u2019est prélevée.</p>' +
+      '<div class="field"><label for="plan">Formule</label>' +
+      '<select id="plan" data-testid="plan-select">' +
+      '<option value="30">Premium mensuel — 2 500 FCFA</option>' +
+      '<option value="365">Premium annuel — 25 000 FCFA</option></select></div>' +
+      '<div class="field"><label for="country">Pays</label>' +
+      '<select id="country" data-testid="country-select">' +
+      '<option value="CD">RD Congo</option><option value="CG">Congo</option>' +
+      '<option value="CM">Cameroun</option><option value="CI">Côte d\u2019Ivoire</option>' +
+      '<option value="SN">Sénégal</option><option value="GA">Gabon</option></select></div>' +
+      '<div class="field"><label for="operator">Opérateur</label>' +
+      '<select id="operator" data-testid="operator-select">' +
+      '<option value="airtel">Airtel Money</option><option value="mtn">MTN MoMo</option>' +
+      '<option value="orange">Orange Money</option></select></div>' +
+      '<div class="field"><label for="phone">Numéro de téléphone</label>' +
+      '<input id="phone" type="tel" inputmode="tel" required data-testid="phone-input" placeholder="+243 81 000 0000"></div>' +
+      '<div id="pay-result"></div>' +
+      '<div><button class="btn" type="submit" data-testid="pay-btn">Simuler le paiement</button></div>' +
+      '</form></div>';
+
+    document.getElementById('pay-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var slot = document.getElementById('pay-result');
+      var phone = document.getElementById('phone').value.replace(/\D/g, '');
+      if (phone.length < 8) {
+        slot.innerHTML = '<div class="msg msg-error">Numéro de téléphone invalide.</div>';
+        return;
+      }
+      var u = currentUser();
+      if (!u) {
+        slot.innerHTML = '<div class="msg msg-error">Connecte-toi d\u2019abord.</div>';
+        return;
+      }
+      var days = Number(document.getElementById('plan').value);
+      var list = users();
+      list.forEach(function (item) {
+        if (item.id !== u.id) return;
+        var base = isPremium(item) ? new Date(item.premiumUntil).getTime() : Date.now();
+        item.premiumUntil = new Date(base + days * DAY).toISOString();
+      });
+      saveUsers(list);
+      slot.innerHTML =
+        '<div class="msg msg-ok">Paiement simulé. Premium activé pour ' + days + ' jours.</div>';
+      toast('Premium activé.');
+      renderNav();
+      setTimeout(function () {
+        viewPremium();
+      }, 900);
+    });
+  }
+
+  /* ------------------------------------------------------- atelier d'écriture */
+
+  var FREE_ASSISTS_PER_DAY = 3;
+  var FREE_COVER_AI_PER_DAY = 1;
+
+  var STOPWORDS = (
+    'avec dans pour mais comme plus tout tous toute toutes leur leurs elle elles ' +
+    'nous vous ils sont être avoir fait faire dit dire quand alors aussi bien ' +
+    'cette cest cétait même très sans sous entre après avant depuis pendant ' +
+    'encore déjà ici là où que qui quoi dont donc car si non oui peu beaucoup ' +
+    'jour nuit moi toi lui peu plus moins autre autres chaque quelques ' +
+    'était étaient avais avait avons avez ont sera seront cette cet ces ' +
+    'sur par les des une uns uns son sa ses mon ma mes ton ta tes notre votre ' +
+    'notre vos lui moi toi eux cela ceci celui celle ceux celles'
+  ).split(/\s+/);
+
+  function assistCountToday(userId) {
+    var today = new Date().toISOString().slice(0, 10);
+    return usage().filter(function (u) {
+      return u.userId === userId && u.date === today && u.type === 'assist';
+    }).length;
+  }
+
+  function significantWords(text) {
+    var words = String(text || '')
+      .toLowerCase()
+      .replace(/[^a-zà-ÿ0-9\s'-]/g, ' ')
+      .split(/\s+/);
+    var counts = {};
+    words.forEach(function (w) {
+      if (w.length < 4) return;
+      if (STOPWORDS.indexOf(w) !== -1) return;
+      counts[w] = (counts[w] || 0) + 1;
+    });
+    return Object.keys(counts)
+      .map(function (w) {
+        return { word: w, n: counts[w] };
+      })
+      .sort(function (a, b) {
+        return b.n - a.n;
+      })
+      .slice(0, 8);
+  }
+
+  function firstSentence(text, max) {
+    var clean = String(text || '').replace(/\s+/g, ' ').trim();
+    var match = clean.match(/[^.!?…]{12,}[.!?…]/);
+    var sentence = match ? match[0] : clean;
+    sentence = sentence.trim();
+    var limit = max || 180;
+    if (sentence.length > limit) sentence = sentence.slice(0, limit - 1).trim() + '…';
+    return sentence;
+  }
+
+  function assistantPanel(work) {
+    var user = currentUser();
+    var premium = isPremium(user);
+    var used = assistCountToday(user.id);
+    var left = Math.max(0, FREE_ASSISTS_PER_DAY - used);
+    var remaining = premium
+      ? 'illimité'
+      : plural(left, 'analyse gratuite restante', 'analyses gratuites restantes') + ' aujourd’hui';
+    var isBd = work.kind === 'bd' || (work.board || []).length > 0;
+
+    return (
+      '<section class="assistant" data-testid="assistant-panel">' +
+      '<div class="assistant-head"><h2>Assistance éditoriale</h2><span class="tag">simulé</span></div>' +
+      '<p class="muted small">Les analyses ci-dessous sont calculées dans ton navigateur, à partir de ton texte. ' +
+      'La version connectée enverra le texte à Claude et renverra une lecture rédigée. ' +
+      'Rien ne quitte cet appareil.</p>' +
+      '<p class="faint">Quota : ' + esc(remaining) + '</p>' +
+      '<div class="assistant-actions">' +
+      '<button type="button" class="chip" data-assist="relecture" data-testid="assist-relecture">Relecture</button>' +
+      '<button type="button" class="chip" data-assist="rythme" data-testid="assist-rythme">Rythme des phrases</button>' +
+      '<button type="button" class="chip" data-assist="structure" data-testid="assist-structure">Retour structurel</button>' +
+      '<button type="button" class="chip" data-assist="resume" data-testid="assist-resume">Résumé des parties</button>' +
+      (isBd
+        ? '<button type="button" class="chip" data-assist="planches" data-testid="assist-planches">Découpage des planches</button>'
+        : '') +
+      '<button type="button" class="chip" data-assist="cover" data-testid="assist-cover">Quatrième de couverture</button>' +
+      '<button type="button" class="chip" data-assist="tags" data-testid="assist-tags">Étiquettes</button>' +
+      '</div>' +
+      '<div id="assistant-output" data-testid="assistant-output"></div>' +
+      '</section>'
+    );
+  }
+
+  function assistantResult(work, kind) {
+    var text = workText(work);
+    var paras = paragraphs(text);
+    var words = wordCount(text);
+    var sents = sentences(text);
+
+    if (kind === 'relecture') {
+      var tooLong = sents.filter(function (s) {
+        return wordCount(s) > 32;
+      });
+      var doubleSpaces = (text.match(/ {2,}/g) || []).length;
+      var tightPunct = (text.match(/[a-zà-ÿ0-9][;:!?»]/gi) || []).length;
+      var straightQuotes = (text.match(/"/g) || []).length;
+      var echoes = text.match(/\b([a-zà-ÿ]{4,})\s+\1\b/gi) || [];
+      var starters = {};
+      sents.forEach(function (s) {
+        var first = (s.split(/\s+/)[0] || '').toLowerCase().replace(/[^a-zà-ÿ]/g, '');
+        if (first.length < 3) return;
+        starters[first] = (starters[first] || 0) + 1;
+      });
+      var repeatedStart = Object.keys(starters)
+        .filter(function (k) {
+          return starters[k] >= 4;
+        })
+        .sort(function (a, b) {
+          return starters[b] - starters[a];
+        })[0];
+
+      var findings = [];
+      findings.push(
+        'Texte relu : ' + plural(words, 'mot', 'mots') + ', ' +
+        plural(sents.length, 'phrase', 'phrases') + ', ' +
+        plural(paras.length, 'paragraphe', 'paragraphes') + '.'
+      );
+      if (tooLong.length) {
+        findings.push(
+          plural(tooLong.length, 'phrase dépasse', 'phrases dépassent') + ' 32 mots. La plus longue en compte ' +
+          wordCount(tooLong[0]) + ' : « ' + esc(firstSentence(tooLong[0], 110)) + ' » — coupe-la en deux.'
+        );
+      } else {
+        findings.push('Aucune phrase ne dépasse 32 mots : la lecture reste fluide à voix haute.');
+      }
+      if (echoes.length) {
+        findings.push(
+          'Répétition immédiate repérée : « ' + esc(echoes[0]) + ' ». ' +
+          (echoes.length > 1 ? echoes.length + ' cas au total.' : 'Un seul cas, facile à corriger.')
+        );
+      }
+      if (repeatedStart) {
+        findings.push(
+          'Tu ouvres ' + starters[repeatedStart] + ' phrases par « ' + esc(repeatedStart) +
+          ' ». Varie les attaques : commence par le complément, ou par une réplique.'
+        );
+      }
+      if (doubleSpaces) {
+        findings.push(plural(doubleSpaces, 'double espace à nettoyer', 'doubles espaces à nettoyer') + '.');
+      }
+      if (tightPunct) {
+        findings.push(
+          plural(tightPunct, 'ponctuation collée au mot', 'ponctuations collées au mot') +
+          ' : en français, une espace précède ; : ! ? et suit « »).'
+        );
+      }
+      if (straightQuotes) {
+        findings.push(
+          'Guillemets droits (") détectés : ' + straightQuotes + '. Préfère les guillemets français « » pour un rendu littéraire.'
+        );
+      }
+      if (findings.length === 1) {
+        findings.push('Rien de bloquant : ni répétition immédiate, ni phrase interminable, ni double espace.');
+      }
+      return (
+        '<div class="assist-result"><h3>Relecture</h3>' +
+        '<p class="muted small">Contrôles mécaniques, pas un avis littéraire. Tu gardes la main sur chaque correction.</p>' +
+        '<ul class="assist-list">' +
+        findings.map(function (f) { return '<li>' + f + '</li>'; }).join('') +
+        '</ul></div>'
+      );
+    }
+
+    if (kind === 'rythme') {
+      var lengths = sents.map(function (s) { return wordCount(s); });
+      var avg = lengths.length
+        ? Math.round(lengths.reduce(function (a, b) { return a + b; }, 0) / lengths.length)
+        : 0;
+      var short = lengths.filter(function (n) { return n < 12; }).length;
+      var medium = lengths.filter(function (n) { return n >= 12 && n <= 28; }).length;
+      var long = lengths.filter(function (n) { return n > 28; }).length;
+      var pct = function (n) {
+        return lengths.length ? Math.round((n / lengths.length) * 100) : 0;
+      };
+      var longest = sents.reduce(function (a, b) {
+        return wordCount(b) > wordCount(a) ? b : a;
+      }, '');
+      return (
+        '<div class="assist-result"><h3>Rythme des phrases</h3>' +
+        '<p class="muted small">Mesuré sur ton texte, pas sur une norme. Un rythme se juge en lisant à voix haute.</p>' +
+        '<ul class="assist-list">' +
+        '<li>Longueur moyenne : ' + avg + ' mots par phrase, sur ' + plural(sents.length, 'phrase', 'phrases') + '.</li>' +
+        '<li>Courtes (moins de 12 mots) : ' + short + ' (' + pct(short) + ' %). ' +
+        'Elles donnent le tempo et les ruptures.</li>' +
+        '<li>Moyennes (12 à 28 mots) : ' + medium + ' (' + pct(medium) + ' %). C\u2019est le corps du récit.</li>' +
+        '<li>Longues (plus de 28 mots) : ' + long + ' (' + pct(long) + ' %). ' +
+        (pct(long) > 35
+          ? 'C\u2019est beaucoup : le lecteur mobile risque de perdre le fil.'
+          : 'Dosage raisonnable.') + '</li>' +
+        (longest ? '<li>La plus longue : « ' + esc(firstSentence(longest, 120)) + ' » (' + wordCount(longest) + ' mots).</li>' : '') +
+        '</ul></div>'
+      );
+    }
+
+    if (kind === 'planches' && (work.board || []).length) {
+      var rows = work.board.map(function (pl, i) {
+        var capParas = paragraphs(pl.caption);
+        var repliques = (pl.caption.match(/^[A-ZÀ-Ý][A-ZÀ-Ýa-zà-ÿ' -]{1,20}\s*:/gm) || []).length;
+        return (
+          '<li><strong>Planche ' + (i + 1) + '</strong> — ' +
+          (pl.image ? 'image fournie' : 'aucune image') + ', ' +
+          plural(capParas.length, 'bloc de texte', 'blocs de texte') + ', ' +
+          plural(repliques, 'réplique', 'répliques') + '. ' +
+          (capParas.length > 4 ? 'Beaucoup de texte pour une planche : vérifie que les cases respirent.' : '') +
+          '</li>'
+        );
+      });
+      var totalRepliques = (workText(work).match(/^[A-ZÀ-Ý][A-ZÀ-Ýa-zà-ÿ' -]{1,20}\s*:/gm) || []).length;
+      return (
+        '<div class="assist-result"><h3>Découpage des planches</h3>' +
+        '<p class="muted small">Lecture mécanique de tes planches. Le découpage reste une décision de mise en scène.</p>' +
+        '<ul class="assist-list">' + rows.join('') +
+        '<li>Total : ' + plural(work.board.length, 'planche', 'planches') + ' et ' +
+        plural(totalRepliques, 'réplique', 'répliques') + '. ' +
+        (work.board.length > 1 && totalRepliques / work.board.length < 1
+          ? 'Très peu de dialogue : une BD peut être muette, mais vérifie que l\u2019image porte seule.'
+          : 'Équilibre dialogues/images correct pour un premier jet.') +
+        '</li></ul></div>'
+      );
+    }
+
+    if (kind === 'structure') {
+      var longest = paras.reduce(function (a, b) {
+        return wordCount(b) > wordCount(a) ? b : a;
+      }, '');
+      var dialogue = (text.match(/[«"]/g) || []).length;
+      var avg = paras.length ? Math.round(words / paras.length) : 0;
+      var words2 = significantWords(text).slice(0, 3);
+      var notes = [];
+      notes.push('Ton texte compte ' + words + ' mots répartis en ' + plural(paras.length, 'paragraphe', 'paragraphes') +
+        ', sur ' + plural(work.parts.length, 'partie', 'parties') + '.');
+      notes.push('Longueur moyenne d\u2019un paragraphe : ' + avg + ' mots. Au-delà de 120 mots, un paragraphe fatigue sur téléphone.');
+      if (wordCount(longest) > 150) {
+        notes.push('Le paragraphe le plus long atteint ' + wordCount(longest) + ' mots (' +
+          esc(firstSentence(longest, 90)) + '). C\u2019est un bon candidat à la coupe.');
+      } else {
+        notes.push('Aucun paragraphe ne dépasse 150 mots : ton découpage respire, c\u2019est adapté à la lecture mobile.');
+      }
+      if (dialogue >= 2) {
+        notes.push('Le dialogue est présent (' + dialogue + ' marques de citation). Vérifie que chaque réplique fait avancer la scène, pas seulement qu\u2019elle sonne juste.');
+      } else {
+        notes.push('Peu ou pas de dialogue. Une scène sans réplique peut perdre le lecteur : envisage une voix qui répond.');
+      }
+      if (words2.length) {
+        notes.push('Mots les plus récurrents hors mots outils : ' +
+          words2.map(function (w) { return w.word + ' (' + w.n + ')'; }).join(', ') +
+          '. Une répétition forte est soit un motif voulu, soit une tic d\u2019écriture.');
+      }
+      return (
+        '<div class="assist-result"><h3>Retour structurel</h3><ul class="assist-list">' +
+        notes.map(function (n) { return '<li>' + n + '</li>'; }).join('') +
+        '</ul></div>'
+      );
+    }
+
+    if (kind === 'resume') {
+      var blocks = work.parts.map(function (part, i) {
+        var p = paragraphs(part.text);
+        return (
+          '<li><strong>' + esc(part.title || 'Partie ' + (i + 1)) + '</strong> — ' +
+          esc(p.length ? firstSentence(p[0], 200) : 'Partie sans texte.') + '</li>'
+        );
+      });
+      return (
+        '<div class="assist-result"><h3>Condensé des parties</h3>' +
+        '<p class="muted small">Extraits automatiques, une phrase par partie. Utile pour rappeler l\u2019histoire ' +
+        'à un lecteur qui revient après une pause.</p><ul class="assist-list">' +
+        blocks.join('') + '</ul></div>'
+      );
+    }
+
+    if (kind === 'cover') {
+      var hook = paras.length ? firstSentence(paras[0], 160) : '';
+      var tags = significantWords(text).slice(0, 2).map(function (w) { return w.word; });
+      var pitch =
+        'Dans « ' + (work.title || 'ce texte') + ' », ' + work.authorName + ' ouvre une histoire' +
+        (tags.length ? ' de ' + tags.join(' et ') : '') + '. ' +
+        (hook ? hook + ' ' : '') +
+        'Un récit où chaque silence pèse, et où l\u2019on sort changé.';
+      return (
+        '<div class="assist-result"><h3>Brouillon de quatrième de couverture</h3>' +
+        '<p class="muted small">Généré par gabarit à partir de ton texte. À réécrire : c\u2019est une base, pas une fin.</p>' +
+        '<p class="assist-quote">' + esc(pitch) + '</p>' +
+        '<p class="faint">' + wordCount(pitch) + ' mots · format poche</p></div>'
+      );
+    }
+
+    var words3 = significantWords(text);
+    return (
+      '<div class="assist-result"><h3>Étiquettes suggérées</h3>' +
+      '<p class="muted small">Calculées par fréquence, mots outils exclus. Elles aident la découverte dans le catalogue.</p>' +
+      '<div class="tag-row">' +
+      (words3.length
+        ? words3.map(function (w) {
+            return '<span class="tag tag-quiet">' + esc(w.word) + '</span>';
+          }).join('')
+        : '<span class="muted">Texte trop court pour dégager des mots clés.</span>') +
+      '</div></div>'
+    );
+  }
+
+  function bindAssistant(slot, work, refresh) {
+    var out = slot.querySelector('#assistant-output');
+    Array.prototype.forEach.call(slot.querySelectorAll('[data-assist]'), function (btn) {
+      btn.addEventListener('click', function () {
+        if (refresh) refresh();
+        var user = currentUser();
+        if (!user) return;
+        var premium = isPremium(user);
+        if (!premium && assistCountToday(user.id) >= FREE_ASSISTS_PER_DAY) {
+          out.innerHTML =
+            '<div class="msg msg-error">Limite gratuite atteinte : ' + FREE_ASSISTS_PER_DAY +
+            ' analyses par jour. <a href="#/premium">Passer en Premium</a> pour un accès illimité.</div>';
+          return;
+        }
+        var log = usage();
+        log.push({ userId: user.id, date: new Date().toISOString().slice(0, 10), type: 'assist' });
+        saveUsage(log);
+        out.innerHTML = assistantResult(work, btn.getAttribute('data-assist'));
+        var quota = slot.querySelector('.faint');
+        if (quota && !premium) {
+          quota.textContent = 'Quota : ' +
+            plural(
+              Math.max(0, FREE_ASSISTS_PER_DAY - assistCountToday(user.id)),
+              'analyse gratuite restante',
+              'analyses gratuites restantes'
+            ) + ' aujourd’hui';
+        }
+      });
+    });
+  }
+
+  /* ---------------------------------------------------------- bibliothèque */
+
+  function viewLibrary() {
+    var user = currentUser();
+    var main = document.getElementById('contenu');
+    if (!user) {
+      main.innerHTML =
+        '<div class="empty"><h2>Connexion requise</h2><p>Ta bibliothèque est liée à ton compte.</p>' +
+        '<p style="margin-top:1.5rem"><a class="btn" href="#/connexion">Se connecter</a></p></div>';
+      return;
+    }
+
+    var entries = library()
+      .filter(function (l) {
+        return l.userId === user.id;
+      })
+      .sort(function (a, b) {
+        return new Date(b.at) - new Date(a.at);
+      });
+
+    var savedWorks = entries
+      .map(function (e) {
+        return findWork(e.workId);
+      })
+      .filter(Boolean);
+
+    var followed = follows().filter(function (f) {
+      return f.userId === user.id;
+    });
+
+    var authorIds = [];
+    followed.forEach(function (f) {
+      if (authorIds.indexOf(f.authorId) === -1) authorIds.push(f.authorId);
+    });
+
+    var all = works();
+    var authorHtml = authorIds.length
+      ? authorIds
+          .map(function (id) {
+            var mine = all.filter(function (w) {
+              return w.authorId === id;
+            });
+            if (!mine.length) return '';
+            var name = mine[0].authorName;
+            var last = mine.sort(function (a, b) {
+              return new Date(b.createdAt) - new Date(a.createdAt);
+            })[0];
+            return (
+              '<article class="follow-row" data-testid="follow-row">' +
+              '<span class="avatar" aria-hidden="true">' + esc(name.slice(0, 1).toUpperCase()) + '</span>' +
+              '<div class="follow-info"><strong>' + esc(name) + '</strong>' +
+              '<span class="muted small">' + plural(mine.length, 'œuvre publiée', 'œuvres publiées') +
+              ' · dernière : ' + esc(last.title) + '</span></div>' +
+              '<a class="pill-btn" href="#/oeuvre/' + esc(last.id) + '">Dernière œuvre</a>' +
+              '</article>'
+            );
+          })
+          .join('')
+      : '<p class="muted">Tu ne suis encore personne. Ouvre une œuvre et clique sur « Suivre » pour retrouver ses prochaines parties ici.</p>';
+
+    main.innerHTML =
+      '<div class="page-head"><div><p class="eyebrow">Ton espace</p><h1>Bibliothèque</h1>' +
+      '<p>Tes lectures enregistrées et les auteurs que tu suis.</p></div>' +
+      '<p class="muted">' + plural(savedWorks.length, 'œuvre enregistrée', 'œuvres enregistrées') + '</p></div>' +
+      '<div class="split">' +
+      '<section><h2 class="section-title">À lire</h2>' +
+      (savedWorks.length
+        ? '<div class="grid">' + savedWorks.map(workCard).join('') + '</div>'
+        : '<div class="empty empty-soft"><h2>Rien d\u2019enregistré</h2><p>Clique sur « Ajouter à ma bibliothèque » ' +
+          'dans une œuvre pour la retrouver ici, même hors connexion.</p><p style="margin-top:1rem">' +
+          '<a class="btn" href="#/">Parcourir les œuvres</a></p></div>') +
+      '</section>' +
+      '<aside><h2 class="section-title">Auteurs suivis</h2>' + authorHtml + '</aside>' +
+      '</div>';
+
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  /* ------------------------------------------------------------ atelier auteur */
+
+  function viewStudio() {
+    var user = currentUser();
+    var main = document.getElementById('contenu');
+    if (!user) {
+      main.innerHTML =
+        '<div class="empty"><h2>Connexion requise</h2><p>L\u2019atelier est réservé aux auteurs connectés.</p>' +
+        '<p style="margin-top:1.5rem"><a class="btn" href="#/connexion">Se connecter</a></p></div>';
+      return;
+    }
+    if (!isAuthor(user)) {
+      main.innerHTML =
+        '<div class="empty"><h2>Espace auteur requis</h2>' +
+        '<p>Les statistiques d\u2019auteur s\u2019ouvrent depuis l\u2019espace auteur. ' +
+        'Tu peux y passer sans créer un second compte.</p>' +
+        '<p style="margin-top:1.5rem"><button type="button" class="btn" id="become-author-studio">' +
+        'Passer en espace auteur</button></p></div>';
+      document.getElementById('become-author-studio').addEventListener('click', function () {
+        setRole(user, 'auteur');
+        toast('Espace auteur activé.');
+        render();
+        go('#/atelier');
+      });
+      return;
+    }
+
+    var mine = works().filter(function (w) {
+      return w.authorId === user.id;
+    });
+    var totalViews = mine.reduce(function (n, w) {
+      return n + (w.views || 0);
+    }, 0);
+    var totalLikes = mine.reduce(function (n, w) {
+      return n + (w.likes || 0);
+    }, 0);
+    var ids = mine.map(function (w) {
+      return w.id;
+    });
+    var received = comments()
+      .filter(function (c) {
+        return ids.indexOf(c.workId) !== -1;
+      })
+      .sort(function (a, b) {
+        return new Date(b.createdAt) - new Date(a.createdAt);
+      });
+
+    var followers = follows().filter(function (f) {
+      return f.authorId === user.id;
+    });
+
+    var myLedger = views().filter(function (v) {
+      return ids.indexOf(v.workId) !== -1;
+    });
+
+    var week = [];
+    for (var d = 6; d >= 0; d -= 1) {
+      var day = new Date(Date.now() - d * DAY);
+      var stamp = day.toISOString().slice(0, 10);
+      var n = myLedger.filter(function (v) {
+        return (v.at || '').slice(0, 10) === stamp;
+      }).length;
+      week.push({
+        label: day.toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', ''),
+        n: n,
+        today: d === 0
+      });
+    }
+    var maxWeek = week.reduce(function (m, p) {
+      return p.n > m ? p.n : m;
+    }, 1);
+    var weekTotal = week.reduce(function (t, p) {
+      return t + p.n;
+    }, 0);
+
+    var topWork = mine.slice().sort(function (a, b) {
+      return (b.views || 0) - (a.views || 0);
+    })[0];
+
+    var engagement = totalViews
+      ? Math.round((totalLikes / totalViews) * 1000) / 10
+      : 0;
+    var perThousand = totalViews
+      ? Math.round((received.length / totalViews) * 1000 * 10) / 10
+      : 0;
+
+    var chart =
+      '<section class="panel"><div class="panel-head"><h2 class="section-title">Lectures des sept derniers jours</h2>' +
+      '<span class="faint">' + plural(weekTotal, 'lecture sur la période', 'lectures sur la période') + '</span></div>' +
+      '<div class="spark" data-testid="studio-week">' +
+      week
+        .map(function (p) {
+          var h = Math.max(4, Math.round((p.n / maxWeek) * 100));
+          return (
+            '<div class="spark-col' + (p.today ? ' is-today' : '') + '">' +
+            '<span class="spark-value">' + p.n + '</span>' +
+            '<span class="spark-bar" style="height:' + h + '%"></span>' +
+            '<span class="spark-label">' + esc(p.label) + '</span></div>'
+          );
+        })
+        .join('') +
+      '</div></section>';
+
+    var stats =
+      '<div class="stat-grid">' +
+      '<div class="stat"><span class="stat-value">' + mine.length + '</span><span class="stat-label">œuvres publiées</span></div>' +
+      '<div class="stat"><span class="stat-value" data-testid="studio-views">' + totalViews + '</span><span class="stat-label">lectures cumulées</span></div>' +
+      '<div class="stat"><span class="stat-value">' + totalLikes + '</span><span class="stat-label">likes reçus</span></div>' +
+      '<div class="stat"><span class="stat-value">' + received.length + '</span><span class="stat-label">commentaires reçus</span></div>' +
+      '</div>' +
+      '<div class="stat-grid stat-grid--fine">' +
+      '<div class="stat"><span class="stat-value" data-testid="studio-followers">' + followers.length + '</span>' +
+      '<span class="stat-label">abonnés</span></div>' +
+      '<div class="stat"><span class="stat-value">' + engagement + ' %</span>' +
+      '<span class="stat-label">likes pour 100 lectures</span></div>' +
+      '<div class="stat"><span class="stat-value">' + perThousand + '</span>' +
+      '<span class="stat-label">commentaires pour 1 000 lectures</span></div>' +
+      '<div class="stat"><span class="stat-value">' + (topWork ? esc(topWork.title) : '—') + '</span>' +
+      '<span class="stat-label">œuvre la plus lue</span></div>' +
+      '</div>';
+
+    var rows = mine.length
+      ? mine
+          .sort(function (a, b) {
+            return new Date(b.createdAt) - new Date(a.createdAt);
+          })
+          .map(function (w) {
+            var paraComments = comments().filter(function (c) {
+              return c.workId === w.id && c.partIndex !== null;
+            }).length;
+            return (
+              '<tr data-testid="studio-row"><td><a href="#/oeuvre/' + esc(w.id) + '">' + esc(w.title) + '</a>' +
+              '<span class="muted small"> · ' + esc(KINDS[w.kind] || w.kind) + '</span>' +
+              (isLive(w)
+                ? ''
+                : '<span class="tag tag-scheduled">Programmée · ' + esc(scheduleLabel(w.publishAt)) + '</span>') +
+              '</td>' +
+              '<td>' + w.parts.length + '</td>' +
+              '<td>' + (w.views || 0) + '</td>' +
+              '<td>' + (w.likes || 0) + '</td>' +
+              '<td>' + paraComments + '</td>' +
+              '<td>' + countComments(w.id) + '</td></tr>'
+            );
+          })
+          .join('')
+      : '';
+
+    var recent = received.length
+      ? received
+          .slice(0, 6)
+          .map(function (c) {
+            var w = findWork(c.workId);
+            return (
+              '<article class="comment"><p class="mini-head"><strong>' + esc(c.author) + '</strong> ' +
+              '<span class="muted small">sur ' + esc(w ? w.title : 'une œuvre') +
+              (c.partIndex !== null && c.partIndex !== undefined ? ' · paragraphe' : '') + '</span></p>' +
+              '<p>' + esc(c.text) + '</p></article>'
+            );
+          })
+          .join('')
+      : '<p class="muted">Aucun commentaire reçu pour le moment. Publie une partie et partage le lien.</p>';
+
+    main.innerHTML =
+      '<div class="page-head"><div><p class="eyebrow">Ton espace</p><h1>Atelier</h1>' +
+      '<p>Ce que tes lecteurs font vraiment de tes textes.</p></div>' +
+      '<div class="head-actions"><a class="btn" href="#/publier">Publier</a>' +
+      '<a class="btn btn-quiet" href="#/couverture">Créer une couverture</a>' +
+      '<button type="button" class="btn btn-quiet" id="export-stats" data-testid="export-stats">' +
+      'Exporter les statistiques</button></div></div>' +
+      stats +
+      (mine.length ? chart : '') +
+      (mine.length
+        ? '<section class="panel"><h2 class="section-title">Tes œuvres</h2>' +
+          '<div class="table-wrap"><table class="stats-table"><thead><tr>' +
+          '<th>Œuvre</th><th>Parties</th><th>Lectures</th><th>Likes</th><th>Comm. paragraphe</th><th>Comm. total</th>' +
+          '</tr></thead><tbody>' + rows + '</tbody></table></div></section>'
+        : '<div class="empty empty-soft"><h2>Ton atelier est vide</h2><p>Publie une première œuvre pour voir ' +
+          'tes statistiques apparaître ici.</p><p style="margin-top:1rem"><a class="btn" href="#/publier">Publier une œuvre</a></p></div>') +
+      '<section class="panel"><h2 class="section-title">Derniers commentaires reçus</h2>' + recent + '</section>';
+
+    document.getElementById('export-stats').addEventListener('click', function () {
+      if (!isPremium(user)) {
+        toast('L\u2019export des statistiques fait partie du Premium auteur.');
+        go('#/premium');
+        return;
+      }
+      var lines = ['Titre;Genre;Parties;Lectures;Likes;Commentaires paragraphe;Commentaires;Publie le'];
+      mine.forEach(function (w) {
+        var paraComments = comments().filter(function (c) {
+          return c.workId === w.id && c.partIndex !== null && c.partIndex !== undefined;
+        }).length;
+        lines.push(
+          [
+            '"' + String(w.title).replace(/"/g, '""') + '"',
+            KINDS[w.kind] || w.kind,
+            w.parts.length,
+            w.views || 0,
+            w.likes || 0,
+            paraComments,
+            countComments(w.id),
+            (w.createdAt || '').slice(0, 10)
+          ].join(';')
+        );
+      });
+      try {
+        var blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+        var link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = 'plume-statistiques.csv';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        toast('Statistiques exportées en CSV.');
+      } catch (err) {
+        toast('Export bloqué par le navigateur.');
+      }
+    });
+
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  /* ---------------------------------------------------------------- couverture */
+
+  var COVER_TEMPLATES = [
+    { id: 'aube', name: 'Aube', bg: '#f4eee3', ink: '#211d17', accent: '#a8431f', serif: true, shape: 'rule' },
+    { id: 'nuit', name: 'Nuit', bg: '#1d1a16', ink: '#f2e5c9', accent: '#d99a52', serif: true, shape: 'circle' },
+    { id: 'fleuve', name: 'Fleuve', bg: '#22384a', ink: '#eef2f0', accent: '#7fb3a6', serif: true, shape: 'wave' },
+    { id: 'sable', name: 'Sable', bg: '#e8d8b8', ink: '#3a2d1f', accent: '#8c5a2b', serif: false, shape: 'bar' }
+  ];
+
+  function wrapText(ctx, text, maxWidth) {
+    var words = String(text || '').split(/\s+/).filter(Boolean);
+    var lines = [];
+    var line = '';
+    words.forEach(function (w) {
+      var test = line ? line + ' ' + w : w;
+      if (ctx.measureText(test).width > maxWidth && line) {
+        lines.push(line);
+        line = w;
+      } else {
+        line = test;
+      }
+    });
+    if (line) lines.push(line);
+    return lines;
+  }
+
+  function drawCover(canvas, opts) {
+    var W = opts.premium ? 1000 : 600;
+    var H = opts.premium ? 1500 : 900;
+    canvas.width = W;
+    canvas.height = H;
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    var t = opts.template;
+    var s = W / 600;
+
+    ctx.fillStyle = t.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    if (t.shape === 'circle') {
+      ctx.beginPath();
+      ctx.arc(W * 0.72, H * 0.2, W * 0.22, 0, Math.PI * 2);
+      ctx.fillStyle = t.accent;
+      ctx.globalAlpha = 0.18;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    } else if (t.shape === 'wave') {
+      ctx.beginPath();
+      ctx.moveTo(0, H * 0.72);
+      ctx.bezierCurveTo(W * 0.3, H * 0.66, W * 0.6, H * 0.8, W, H * 0.72);
+      ctx.lineTo(W, H);
+      ctx.lineTo(0, H);
+      ctx.closePath();
+      ctx.fillStyle = t.accent;
+      ctx.globalAlpha = 0.18;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    } else if (t.shape === 'bar') {
+      ctx.fillStyle = t.accent;
+      ctx.fillRect(W * 0.14, H * 0.17, W * 0.18, 6 * s);
+    } else {
+      ctx.strokeStyle = t.accent;
+      ctx.lineWidth = 2 * s;
+      ctx.beginPath();
+      ctx.moveTo(W * 0.16, H * 0.24);
+      ctx.lineTo(W * 0.84, H * 0.24);
+      ctx.stroke();
+    }
+
+    var family = t.serif
+      ? 'Georgia, "Times New Roman", serif'
+      : '"Helvetica Neue", Helvetica, Arial, sans-serif';
+    var maxWidth = W * 0.76;
+    var label = opts.title || 'Sans titre';
+    var size = Math.round(68 * s);
+    var lines = [];
+    for (size = Math.round(68 * s); size >= Math.round(28 * s); size -= Math.round(4 * s)) {
+      ctx.font = '700 ' + size + 'px ' + family;
+      lines = wrapText(ctx, label, maxWidth);
+      if (lines.length <= 4) break;
+    }
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = t.ink;
+    ctx.font = '700 ' + size + 'px ' + family;
+    var lineHeight = size * 1.18;
+    var startY = H * 0.44 - ((lines.length - 1) * lineHeight) / 2;
+    lines.forEach(function (line, i) {
+      ctx.fillText(line, W / 2, startY + i * lineHeight);
+    });
+
+    if (opts.author) {
+      ctx.font = '500 ' + Math.round(24 * s) + 'px ' + family;
+      ctx.fillStyle = t.accent;
+      ctx.fillText(opts.author.toUpperCase(), W / 2, H * 0.8);
+    }
+
+    ctx.font = '600 ' + Math.round(14 * s) + 'px ' + family;
+    ctx.fillStyle = t.ink;
+    ctx.globalAlpha = 0.45;
+    ctx.fillText('PLUME', W / 2, H * 0.91);
+    ctx.globalAlpha = 1;
+  }
+
+  var COVER_IDEAS = [
+    { bg: '#f4eee3', ink: '#211d17', accent: '#a8431f', serif: true, shape: 'rule', name: 'Papier et encre' },
+    { bg: '#1d1a16', ink: '#f2e5c9', accent: '#d99a52', serif: true, shape: 'circle', name: 'Nuit et lampe' },
+    { bg: '#22384a', ink: '#eef2f0', accent: '#7fb3a6', serif: true, shape: 'wave', name: 'Fleuve' },
+    { bg: '#e8d8b8', ink: '#3a2d1f', accent: '#8c5a2b', serif: false, shape: 'bar', name: 'Terre et sable' },
+    { bg: '#2f1f2b', ink: '#f6e7ef', accent: '#c8698a', serif: true, shape: 'circle', name: 'Prune' },
+    { bg: '#f0f3ee', ink: '#1c2a22', accent: '#3f7a56', serif: false, shape: 'rule', name: 'Végétal' }
+  ];
+
+  var COVER_ACCROCHES = [
+    'Une histoire de seuils',
+    'Ce que la ville ne dit pas',
+    'Le silence avant la réponse',
+    'Ceux qui restent',
+    'Une saison en attente'
+  ];
+
+  function coverAiCountToday(userId) {
+    var today = new Date().toISOString().slice(0, 10);
+    return usage().filter(function (u) {
+      return u.userId === userId && u.date === today && u.type === 'cover-ai';
+    }).length;
+  }
+
+  function coverIdeasFor(title) {
+    var seed = 0;
+    String(title || 'plume').toLowerCase().split('').forEach(function (ch, i) {
+      seed += ch.charCodeAt(0) * (i + 1);
+    });
+    var picks = [];
+    for (var k = 0; k < 3; k += 1) {
+      picks.push(COVER_IDEAS[(seed + k * 2) % COVER_IDEAS.length]);
+    }
+    return picks.map(function (idea, i) {
+      return {
+        bg: idea.bg,
+        ink: idea.ink,
+        accent: idea.accent,
+        serif: idea.serif,
+        shape: idea.shape,
+        name: idea.name,
+        accroche: COVER_ACCROCHES[(seed + i) % COVER_ACCROCHES.length]
+      };
+    });
+  }
+
+  function viewCover() {
+    var user = currentUser();
+    var main = document.getElementById('contenu');
+
+    if (!user || !isAuthor(user)) {
+      main.innerHTML =
+        '<div class="empty"><h2>Espace auteur requis</h2>' +
+        '<p>Le studio de couvertures fait partie de l\u2019espace auteur. La lecture, elle, reste libre.</p>' +
+        '<p style="margin-top:1.5rem"><button type="button" class="btn" id="become-author-cover">' +
+        'Passer en espace auteur</button></p></div>';
+      document.getElementById('become-author-cover').addEventListener('click', function () {
+        var u = currentUser();
+        if (!u) {
+          go('#/connexion');
+          return;
+        }
+        setRole(u, 'auteur');
+        toast('Espace auteur activé.');
+        render();
+        go('#/couverture');
+      });
+      return;
+    }
+
+    var premium = isPremium(user);
+    var state = {
+      title: '',
+      author: user.name,
+      base: COVER_TEMPLATES[0].id,
+      custom: null
+    };
+
+    function effective() {
+      return state.custom || COVER_TEMPLATES.filter(function (t) {
+        return t.id === state.base;
+      })[0];
+    }
+
+    var quotaLabel = premium
+      ? 'Couvertures assistées illimitées.'
+      : Math.max(0, FREE_COVER_AI_PER_DAY - coverAiCountToday(user.id)) +
+        ' séance de couverture assistée restante aujourd\u2019hui.';
+
+    main.innerHTML =
+      '<div class="page-head"><div><p class="eyebrow">Présentation</p><h1>Studio de couvertures</h1>' +
+      '<p>Quatre gabarits, des couleurs libres, et des pistes proposées à partir de ton titre. ' +
+      'Le texte de la couverture t\u2019appartient.</p></div></div>' +
+      '<div class="cover-layout">' +
+      '<div class="cover-preview-wrap"><canvas id="cover-canvas" class="cover-canvas" ' +
+      'aria-label="Aperçu de la couverture" data-testid="cover-canvas"></canvas>' +
+      '<p class="faint">' + (premium ? 'Haute résolution 1000 × 1500 (Premium).' : 'Résolution standard 600 × 900. ' +
+        '<a href="#/premium">Premium</a> débloque la haute résolution.') + '</p></div>' +
+      '<form class="form-card stack" id="cover-form">' +
+      '<div class="field"><label for="cover-title">Titre de l\u2019œuvre</label>' +
+      '<input id="cover-title" type="text" data-testid="cover-title" placeholder="Le titre, rien que le titre"></div>' +
+      '<div class="field"><label for="cover-author">Nom d\u2019auteur</label>' +
+      '<input id="cover-author" type="text" data-testid="cover-author" value="' + esc(state.author) + '"></div>' +
+      '<fieldset class="field cover-templates"><legend>Gabarit</legend><div class="tag-row">' +
+      COVER_TEMPLATES.map(function (t, i) {
+        return (
+          '<button type="button" class="chip" data-template="' + t.id + '" data-testid="cover-template-' + t.id +
+          '" aria-pressed="' + (i === 0) + '">' + esc(t.name) + '</button>'
+        );
+      }).join('') +
+      '</div></fieldset>' +
+      '<fieldset class="field"><legend>Couleurs</legend><div class="color-row">' +
+      '<label class="color-field">Fond<input type="color" data-color="bg" data-testid="cover-bg" value="' +
+      COVER_TEMPLATES[0].bg + '"></label>' +
+      '<label class="color-field">Encre<input type="color" data-color="ink" data-testid="cover-ink" value="' +
+      COVER_TEMPLATES[0].ink + '"></label>' +
+      '<label class="color-field">Accent<input type="color" data-color="accent" data-testid="cover-accent" value="' +
+      COVER_TEMPLATES[0].accent + '"></label>' +
+      '</div><span class="hint">Les couleurs se règlent librement, hors gabarit.</span></fieldset>' +
+      '<fieldset class="field"><legend>Assistance</legend>' +
+      '<p class="muted small" style="margin-bottom:0.6rem">Trois pistes calculées à partir de ton titre : palette, ' +
+      'motif et accroche. Simulé dans cette démo, sans appel réseau.</p>' +
+      '<div class="cover-actions" style="margin-bottom:0.6rem">' +
+      '<button type="button" class="btn btn-quiet btn-small" id="cover-ai" data-testid="cover-ai">' +
+      'Proposer trois pistes</button></div>' +
+      '<p class="faint" id="cover-quota">' + esc(quotaLabel) + '</p>' +
+      '<div id="cover-ideas"></div></fieldset>' +
+      '<div class="cover-actions">' +
+      '<button type="button" class="btn btn-quiet" id="cover-use" data-testid="cover-use">Utiliser dans ma publication</button>' +
+      '<button type="button" class="btn" id="cover-download" data-testid="cover-download">Télécharger l\u2019image</button>' +
+      '</div></form></div>';
+
+    var canvas = document.getElementById('cover-canvas');
+    var bgInput = main.querySelector('[data-color="bg"]');
+    var inkInput = main.querySelector('[data-color="ink"]');
+    var accentInput = main.querySelector('[data-color="accent"]');
+
+    function syncColorInputs() {
+      var t = effective();
+      bgInput.value = t.bg;
+      inkInput.value = t.ink;
+      accentInput.value = t.accent;
+    }
+
+    function paint() {
+      drawCover(canvas, {
+        title: state.title,
+        author: state.author,
+        template: effective(),
+        premium: premium
+      });
+    }
+    syncColorInputs();
+    paint();
+
+    document.getElementById('cover-title').addEventListener('input', function (e) {
+      state.title = e.target.value;
+      paint();
+    });
+    document.getElementById('cover-author').addEventListener('input', function (e) {
+      state.author = e.target.value;
+      paint();
+    });
+
+    Array.prototype.forEach.call(main.querySelectorAll('[data-template]'), function (chip) {
+      chip.addEventListener('click', function () {
+        state.base = chip.getAttribute('data-template');
+        state.custom = null;
+        Array.prototype.forEach.call(main.querySelectorAll('[data-template]'), function (other) {
+          other.setAttribute('aria-pressed', String(other === chip));
+        });
+        syncColorInputs();
+        paint();
+      });
+    });
+
+    [bgInput, inkInput, accentInput].forEach(function (input) {
+      input.addEventListener('input', function () {
+        var t = effective();
+        state.custom = {
+          bg: input === bgInput ? input.value : t.bg,
+          ink: input === inkInput ? input.value : t.ink,
+          accent: input === accentInput ? input.value : t.accent,
+          serif: t.serif,
+          shape: t.shape
+        };
+        Array.prototype.forEach.call(main.querySelectorAll('[data-template]'), function (other) {
+          other.setAttribute('aria-pressed', 'false');
+        });
+        paint();
+      });
+    });
+
+    document.getElementById('cover-ai').addEventListener('click', function () {
+      var slot = document.getElementById('cover-ideas');
+      var u = currentUser();
+      if (!u) return;
+      if (!premium && coverAiCountToday(u.id) >= FREE_COVER_AI_PER_DAY) {
+        slot.innerHTML =
+          '<div class="msg msg-error">Séance gratuite utilisée pour aujourd\u2019hui. ' +
+          '<a href="#/premium">Premium</a> donne un accès illimité.</div>';
+        return;
+      }
+      var log = usage();
+      log.push({ userId: u.id, date: new Date().toISOString().slice(0, 10), type: 'cover-ai' });
+      saveUsage(log);
+
+      var ideas = coverIdeasFor(state.title || state.author);
+      slot.innerHTML =
+        '<div class="idea-list" data-testid="cover-idea-list">' +
+        ideas.map(function (idea, i) {
+          return (
+            '<button type="button" class="idea" data-idea="' + i + '" data-testid="cover-idea-' + i + '">' +
+            '<span class="idea-swatch" style="background:' + idea.bg + ';border-color:' + idea.accent + '">' +
+            '<i style="background:' + idea.accent + '"></i></span>' +
+            '<span class="idea-text"><strong>' + esc(idea.name) + '</strong>' +
+            '<span>' + esc(idea.accroche) + '</span></span></button>'
+          );
+        }).join('') +
+        '</div>';
+
+      Array.prototype.forEach.call(slot.querySelectorAll('[data-idea]'), function (btn) {
+        btn.addEventListener('click', function () {
+          var idea = ideas[Number(btn.getAttribute('data-idea'))];
+          state.custom = {
+            bg: idea.bg,
+            ink: idea.ink,
+            accent: idea.accent,
+            serif: idea.serif,
+            shape: idea.shape
+          };
+          Array.prototype.forEach.call(main.querySelectorAll('[data-template]'), function (other) {
+            other.setAttribute('aria-pressed', 'false');
+          });
+          syncColorInputs();
+          paint();
+          toast('Piste appliquée : ' + idea.name + '. Les couleurs restent modifiables.');
+        });
+      });
+
+      if (!premium) {
+        document.getElementById('cover-quota').textContent =
+          Math.max(0, FREE_COVER_AI_PER_DAY - coverAiCountToday(u.id)) +
+          ' séance de couverture assistée restante aujourd\u2019hui.';
+      }
+    });
+
+    document.getElementById('cover-use').addEventListener('click', function () {
+      draft.cover = canvas.toDataURL('image/jpeg', 0.9);
+      toast('Couverture prête : elle sera ajoutée à ta publication.');
+      go('#/publier');
+    });
+
+    document.getElementById('cover-download').addEventListener('click', function () {
+      try {
+        var link = document.createElement('a');
+        link.download = (state.title || 'couverture').toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.png';
+        link.href = canvas.toDataURL('image/png');
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } catch (err) {
+        toast('Téléchargement bloqué ici. Utilise « Utiliser dans ma publication ».');
+      }
+    });
+
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  function viewLegal(kind) {
+    var main = document.getElementById('contenu');
+    var isPrivacy = kind === 'confidentialite';
+    var updated = '24 décembre 2026';
+
+    var privacy =
+      '<h2>1. Qui traite tes données</h2>' +
+      '<p>Plume est éditée par l’équipe Plume, à Kinshasa (République démocratique du Congo). ' +
+      'Pour toute question sur tes données : <strong>donnees@plume.app</strong>.</p>' +
+      '<h2>2. Ce que nous collectons</h2>' +
+      '<ul>' +
+      '<li><strong>Compte</strong> : nom ou pseudonyme, adresse e-mail, mot de passe (conservé haché, jamais en clair), ' +
+      'espace choisi (auteur ou lecteur), date d’inscription.</li>' +
+      '<li><strong>Publication</strong> : titres, textes, planches, images et couvertures que tu déposes, ' +
+      'ainsi que leurs dates de création et de mise à jour.</li>' +
+      '<li><strong>Activité</strong> : lectures, likes, commentaires, œuvres enregistrées, auteurs suivis, ' +
+      'langues de traduction demandées, usage des outils d’assistance éditoriale.</li>' +
+      '<li><strong>Abonnement</strong> : formule, date d’échéance, référence de la transaction mobile money. ' +
+      'Nous ne stockons jamais ton code PIN ni le détail de ton compte mobile money.</li>' +
+      '<li><strong>Technique</strong> : adresse IP, type d’appareil et journaux de connexion, ' +
+      'pour la sécurité et la lutte contre la fraude.</li>' +
+      '</ul>' +
+      '<h2>3. Pourquoi nous les utilisons</h2>' +
+      '<ul>' +
+      '<li>Faire fonctionner le service : publier, lire, commenter, traduire, enregistrer.</li>' +
+      '<li>Fournir les outils d’auteur, dont l’assistance éditoriale et les statistiques.</li>' +
+      '<li>Gérer les abonnements Premium des auteurs et la facturation.</li>' +
+      '<li>Modérer les contenus signalés et faire respecter les conditions d’utilisation.</li>' +
+      '<li>Améliorer le produit à partir de statistiques agrégées, jamais revendues.</li>' +
+      '</ul>' +
+      '<h2>4. Assistance éditoriale et intelligence artificielle</h2>' +
+      '<p>Les outils d’assistance analysent le texte que tu leur soumets pour te proposer des remarques de ' +
+      'relecture, de rythme, de structure ou de découpage. Dans cette démonstration, l’analyse est effectuée ' +
+      'localement dans ton navigateur et rien n’est transmis. Dans la version connectée, le texte est envoyé ' +
+      'à un prestataire d’intelligence artificielle uniquement pour produire cette analyse, sans réutilisation ' +
+      'pour entraîner un modèle public, et jamais pour les œuvres d’un autre auteur.</p>' +
+      '<h2>5. Qui voit quoi</h2>' +
+      '<p>Une œuvre publiée est visible par tous, selon le mode de publication que tu choisis. Ton adresse e-mail ' +
+      'n’est jamais publique. Les auteurs voient les statistiques agrégées de leurs propres œuvres, ' +
+      'pas l’identité des lecteurs.</p>' +
+      '<h2>6. Partage avec des prestataires</h2>' +
+      '<p>Nous faisons appel à des prestataires techniques : hébergement, base de données, envoi d’e-mails, ' +
+      'paiement mobile money, analyse d’audience et intelligence artificielle. Ils n’accèdent aux données ' +
+      'que pour la tâche concernée. Nous ne vendons aucune donnée personnelle.</p>' +
+      '<h2>7. Durée de conservation</h2>' +
+      '<p>Ton compte et tes œuvres sont conservés tant que tu ne demandes pas leur suppression. Après suppression ' +
+      'du compte, les données de facturation sont gardées le temps légal nécessaire, et le reste est effacé ' +
+      'dans un délai de trente jours. Les journaux de sécurité sont conservés douze mois.</p>' +
+      '<h2>8. Tes droits</h2>' +
+      '<p>Tu peux demander l’accès à tes données, leur rectification, leur suppression, la limitation de leur ' +
+      'usage, et t’opposer au marketing. Écris à <strong>donnees@plume.app</strong> : nous répondons sous ' +
+      'trente jours. Tu peux aussi supprimer une œuvre ou ton compte directement depuis ton espace.</p>' +
+      '<h2>9. Cookies et stockage local</h2>' +
+      '<p>Nous utilisons le strict nécessaire : un cookie de session pour te garder connecté, et un stockage local ' +
+      'pour tes préférences d’affichage, comme le mode léger. Aucun cookie publicitaire n’est déposé par ' +
+      'défaut. Dans cette démonstration, tout est conservé dans ton navigateur et disparaît si tu vides les données ' +
+      'du site.</p>' +
+      '<h2>10. Mineurs</h2>' +
+      '<p>Plume n’est pas destiné aux moins de 15 ans sans accord d’un parent ou tuteur. Les contenus ' +
+      'signalés comme inadaptés sont retirés.</p>' +
+      '<h2>11. Sécurité</h2>' +
+      '<p>Chiffrement des échanges (HTTPS), mots de passe hachés, accès techniques limités et journalisés, ' +
+      'sauvegardes régulières. Aucun système n’est infaillible : en cas de violation de données, ' +
+      'les personnes concernées sont informées dans les meilleurs délais.</p>' +
+      '<h2>12. Modifications</h2>' +
+      '<p>Toute évolution substantielle de cette politique est annoncée dans l’application au moins trente ' +
+      'jours avant son entrée en vigueur.</p>';
+
+    var terms =
+      '<h2>1. Objet</h2>' +
+      '<p>Plume est une plateforme de publication et de lecture d’œuvres littéraires et dessinées, ' +
+      'ouverte en priorité aux auteurs d’Afrique centrale et de l’Ouest. En créant un compte, ' +
+      'tu acceptes les présentes conditions.</p>' +
+      '<h2>2. Compte et espace</h2>' +
+      '<p>Tu choisis à l’inscription un espace <strong>lecteur</strong> ou <strong>auteur</strong>. ' +
+      'Les deux expériences sont différentes et tu peux changer d’espace à tout moment sans perdre ' +
+      'ton compte. Tu es responsable de la confidentialité de ton mot de passe et de l’exactitude ' +
+      'des informations fournies. Un compte est personnel.</p>' +
+      '<h2>3. Tes œuvres et tes droits</h2>' +
+      '<p>Tu restes titulaire des droits sur tout ce que tu publies. En publiant, tu accordes à Plume une ' +
+      'licence non exclusive, gratuite et mondiale pour héberger, afficher, mettre en forme, traduire sur ' +
+      'ta demande et promouvoir ton œuvre sur la plateforme et ses canaux éditoriaux, pour la durée de ' +
+      'sa présence sur le site. Cette licence s’arrête quand tu retires l’œuvre, sous réserve des ' +
+      'copies techniques de sauvegarde.</p>' +
+      '<p>Tu garantis que tu détiens les droits sur les textes et images que tu déposes, et que tu as ' +
+      'l’autorisation des personnes reconnaissables qui y figurent.</p>' +
+      '<h2>4. Contenus interdits</h2>' +
+      '<ul>' +
+      '<li>Contenus haineux, discriminatoires, harcelants ou menaçants.</li>' +
+      '<li>Contenus sexuels impliquant des mineurs, sans exception.</li>' +
+      '<li>Incitation à la violence, contenus terroristes, désinformation dangereuse.</li>' +
+      '<li>Œuvres d’autrui publiées sans droit, contrefaçon, plagiat.</li>' +
+      '<li>Spam, publicité déguisée, collecte de données personnelles de lecteurs.</li>' +
+      '<li>Usurpation d’identité, faux comptes, manipulation des statistiques.</li>' +
+      '</ul>' +
+      '<h2>5. Modération</h2>' +
+      '<p>Tout lecteur peut signaler une œuvre ou un commentaire. Nous examinons les signalements et pouvons ' +
+      'retirer un contenu, restreindre un compte ou le suspendre. Une décision de retrait est notifiée à ' +
+      'l’auteur, qui peut demander un réexamen. Les contenus manifestement illicites sont retirés sans délai.</p>' +
+      '<h2>6. Abonnement Premium auteur</h2>' +
+      '<p>Le Premium est un abonnement <strong>destiné aux auteurs</strong> : analyses éditoriales illimitées, ' +
+      'couvertures assistées, haute résolution, mise en avant. La lecture, la traduction et la bibliothèque ' +
+      'restent gratuites et sans limite pour tous les lecteurs.</p>' +
+      '<p>Les prix sont affichés en francs CFA, toutes taxes comprises. Le paiement se fait par mobile money. ' +
+      'L’abonnement se renouvelle à l’échéance sauf résiliation avant. Tu peux résilier à tout moment : ' +
+      'l’accès Premium reste actif jusqu’à la fin de la période payée. Les sommes déjà versées ne sont ' +
+      'pas remboursées, sauf erreur de facturation ou indisponibilité prolongée du service.</p>' +
+      '<h2>7. Disponibilité et évolutions</h2>' +
+      '<p>Nous faisons de notre mieux pour garder le service disponible, sans garantie d’absence ' +
+      'd’interruption. Le service peut évoluer : fonctionnalités ajoutées, modifiées ou retirées. ' +
+      'Les évolutions substantielles sont annoncées dans l’application.</p>' +
+      '<h2>8. Responsabilité</h2>' +
+      '<p>Les œuvres publiées engagent leurs auteurs. Plume n’exerce pas de contrôle éditorial préalable ' +
+      'et n’est pas responsable du contenu publié par les utilisateurs, dans les limites permises par la loi. ' +
+      'Notre responsabilité ne peut être engagée pour un dommage indirect résultant de l’usage du service.</p>' +
+      '<h2>9. Suspension et résiliation</h2>' +
+      '<p>Tu peux supprimer ton compte à tout moment. Nous pouvons suspendre un compte en cas de violation ' +
+      'grave ou répétée des présentes conditions, après notification sauf urgence caractérisée.</p>' +
+      '<h2>10. Droit applicable</h2>' +
+      '<p>Les présentes conditions sont régies par le droit de la République démocratique du Congo. ' +
+      'En cas de litige, une solution amiable est recherchée en priorité avant toute action judiciaire.</p>' +
+      '<h2>11. Contact</h2>' +
+      '<p>Pour toute question : <strong>contact@plume.app</strong>.</p>';
+
+    main.innerHTML =
+      '<div class="narrow" style="margin-inline:0">' +
+      '<div class="page-head"><div><p class="eyebrow">Informations légales</p>' +
+      '<h1 data-testid="legal-heading">' + (isPrivacy ? 'Politique de confidentialité' : 'Conditions d’utilisation') + '</h1>' +
+      '<p>Dernière mise à jour : ' + esc(updated) + '.</p></div></div>' +
+      '<div class="msg msg-note">Texte de démonstration, rédigé pour donner une base crédible. ' +
+      'Avant une mise en ligne réelle, fais-le relire par un juriste de ton pays et complète les mentions ' +
+      'd’identification de la société.</div>' +
+      '<article class="legal">' + (isPrivacy ? privacy : terms) + '</article>' +
+      '</div>';
+
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  /* ---------------------------------------------------------------- rendu */
+
+  function render() {
+    renderNav();
+    var route = parseRoute();
+    if (route.name === 'home') viewHome();
+    else if (route.name === 'reader') viewReader(route.param);
+    else if (route.name === 'login') viewAuth('login');
+    else if (route.name === 'register') viewAuth('register');
+    else if (route.name === 'publish') viewPublish();
+    else if (route.name === 'premium') viewPremium();
+    else if (route.name === 'library') viewLibrary();
+    else if (route.name === 'studio') viewStudio();
+    else if (route.name === 'cover') viewCover();
+    else if (route.name === 'edit') viewPublish(route.param);
+    else if (route.name === 'privacy') viewLegal('confidentialite');
+    else if (route.name === 'terms') viewLegal('cgu');
+    else viewHome();
+  }
+
+  /* ---------------------------------------------------------------- départ */
+
+  seed();
+  syncCatalogue();
+  render();
+
+  window.addEventListener('hashchange', function () {
+    render();
+  });
+
+  var resetArmed = false;
+  var resetTimer = null;
+  document.getElementById('reset-demo').addEventListener('click', function () {
+    var btn = document.getElementById('reset-demo');
+    if (!resetArmed) {
+      resetArmed = true;
+      btn.textContent = 'Clique à nouveau pour confirmer';
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(function () {
+        resetArmed = false;
+        btn.textContent = 'Réinitialiser la démo';
+      }, 4000);
+      return;
+    }
+    resetArmed = false;
+    clearTimeout(resetTimer);
+    btn.textContent = 'Réinitialiser la démo';
+    storage.clear();
+    activeKind = '';
+    draft = { images: [], cover: null };
+    seed();
+    syncCatalogue();
+    render();
+    go('#/');
+    toast('Démo réinitialisée.');
+  });
+})();

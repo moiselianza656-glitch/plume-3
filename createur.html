@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Plume — espace créateur</title>
+<link rel="stylesheet" href="style.css">
+<style>
+.c{max-width:40rem;margin:0 auto;padding:1.25rem}
+.c label{display:block;margin:1rem 0 .3rem;font-weight:700}
+.c input,.c select,.c textarea{width:100%;box-sizing:border-box;font:inherit;font-size:16px;padding:.6rem;border:1px solid #999;border-radius:6px;background:transparent;color:inherit}
+.c button{font:inherit;margin:1rem .5rem 0 0;padding:.6rem 1rem;border:1px solid currentColor;border-radius:6px;background:transparent;color:inherit}
+.c li{margin:.5rem 0}
+</style>
+</head>
+<body>
+<main class="c">
+<h1>Espace créateur</h1>
+<p>Ajoute une œuvre documentée. Toute nouvelle entrée reste <strong>en attente de vérification des droits</strong> et ne sera pas publiée tant que son statut ne sera pas validé par l’équipe éditoriale.</p><p><a href="collection-afrique.html">Voir le registre Héritages d’Afrique</a></p>
+<form id="f">
+<label for="t">Titre</label><input id="t" required>
+<label for="a">Auteur de l’œuvre</label><input id="a" required>
+<label for="k">Genre</label><select id="k"><option value="poesie">Poésie</option><option value="roman">Roman</option></select>
+<label for="region">Région / communauté de provenance</label><input id="region" required placeholder="Ex. : aire swahiliphone, Zanzibar">
+<label for="lang">Langue(s) originale(s)</label><input id="lang" required placeholder="Ex. : swahili ; anglais pour la traduction">
+<label for="year">Année de publication de l’édition source</label><input id="year" type="number" min="1000" max="2100" required>
+<label for="s">Bibliothèque / fonds source</label><input id="s" required placeholder="Ex. : Wikisource, bibliothèque universitaire">
+<label for="url">URL de la source consultée</label><input id="url" type="url" required placeholder="https://…">
+<label for="translator">Traducteur / éditeur scientifique (si connu)</label><input id="translator" placeholder="Nom ou non identifié">
+<label for="rightsnote">Éléments de preuve et réserves juridiques</label><textarea id="rightsnote" rows="3" placeholder="Auteur, date de décès, statut territorial, droits distincts…"></textarea>
+<p class="muted">Le statut est automatiquement fixé à « pending ». Une mention de domaine public ou une licence affichée par le site source ne constitue pas à elle seule une validation pour tous les territoires.</p>
+<label for="x">Texte (une ligne « ## Titre » ouvre un chapitre)</label><textarea id="x" rows="12" required></textarea>
+<button>Ajouter au catalogue</button>
+</form>
+<h2>Catalogue</h2>
+<ul id="l"></ul>
+<button type="button" id="d">Télécharger oeuvres.js</button>
+</main>
+<script src="oeuvres.js"></script>
+<script>
+var list = window.PLUME_OEUVRES || [], dirty = false;
+var $ = function (i) { return document.getElementById(i); };
+function draw() {
+  $('l').textContent = '';
+  list.forEach(function (w, i) {
+    var li = document.createElement('li'), b = document.createElement('button');
+    li.textContent = w.title + ' (' + w.authorName + ') — ' + ((w.rights && w.rights.status) || 'pending') + ' '; 
+    b.type = 'button'; b.textContent = 'Retirer';
+    b.onclick = function () { list.splice(i, 1); dirty = true; draw(); };
+    li.appendChild(b); $('l').appendChild(li);
+  });
+}
+function parts(text) {
+  var out = [{ title: '', text: '' }];
+  text.replace(/\r/g, '').split('\n').forEach(function (line) {
+    if (line.indexOf('## ') === 0) out.push({ title: line.slice(3).trim(), text: '' });
+    else out[out.length - 1].text += line + '\n';
+  });
+  return out.map(function (p) { p.text = p.text.trim(); return p; })
+    .filter(function (p) { return p.text; });
+}
+$('f').onsubmit = function (e) {
+  e.preventDefault();
+  list.push({ id: 'c-' + Date.now(), title: $('t').value.trim(), authorName: $('a').value.trim(),
+    authorId: 'u-catalogue', kind: $('k').value, source: $('s').value.trim(), sourceUrl: $('url').value.trim(), region: $('region').value.trim(), languages: $('lang').value.split(';').map(function(v){return v.trim();}).filter(Boolean), publicationYear: Number($('year').value), translator: $('translator').value.trim(), rightsNote: $('rightsnote').value.trim(), rights: { status: 'pending', basis: 'public_domain_candidate', territories: [], editionVerified: false, translationVerified: false, illustrationsVerified: false, evidence: [], reviewedAt: null, reviewedBy: null }, parts: parts($('x').value), createdAt: new Date().toISOString() });
+  dirty = true; $('f').reset(); draw();
+};
+$('d').onclick = function () {
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['window.PLUME_OEUVRES = ' + JSON.stringify(list, null, 1) + ';\n'], { type: 'text/javascript' }));
+  a.download = 'oeuvres.js'; a.click(); dirty = false;
+};
+window.onbeforeunload = function () { if (dirty) return true; };
+draw();
+</script>
+</body>
+</html>
